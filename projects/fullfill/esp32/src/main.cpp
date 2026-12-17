@@ -9,12 +9,16 @@
 #include "demo.h"
 #include "logger.h"
 #include "nextion.h"
+#include "ota_health.h"
 #include "telemetry.h"
 #include "web.h"
 
 static Nextion nextion;
 static Demo demo(nextion);
-static uint32_t lastDetect = 0;
+static uint32_t lastDetect = 0, readySince = 0;
+
+// How long the console must have been up before a new firmware is kept.
+constexpr uint32_t HEALTHY_AFTER_MS = 20000;
 
 static void logDisplay() {
   if (nextion.connected()) logger::info("NEXTION", "Serial aktif: %s, %lu baud", nextion.model().c_str(), static_cast<unsigned long>(nextion.baud()));
@@ -64,10 +68,17 @@ void setup() {
   startNetwork();
   startWeb(nextion, demo);
   demo.show(Screen::Ready);
+  readySince = millis();
 }
 
 void loop() {
   handleWeb();
+
+  static bool confirmed = false;
+  if (!confirmed && millis() - readySince > HEALTHY_AFTER_MS) {
+    confirmFirmware();
+    confirmed = true;
+  }
 
   // The hotspot may come up after the board did: keep trying to join it.
   static uint32_t lastJoin = 0;

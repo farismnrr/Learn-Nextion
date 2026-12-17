@@ -5,6 +5,7 @@
 
 #include "config.h"
 #include "logger.h"
+#include "ota_health.h"
 #include "telemetry.h"
 #include "web_page.h"
 
@@ -135,6 +136,7 @@ static void receiveFirmware() {
       return;
     }
     logger::info("OTA", "Upload firmware mulai: %u byte", static_cast<unsigned>(size));
+    confirmFirmware();  // it served this request: keep it as the one to fall back to
     Update.begin(UPDATE_SIZE_UNKNOWN);
   } else if (upload.status == UPLOAD_FILE_WRITE && uploadAllowed && !uploadRefused.length()) {
     Update.write(upload.buf, upload.currentSize);
