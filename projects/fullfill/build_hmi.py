@@ -14,11 +14,11 @@ The Teensy sends whole sentences. The txtMsg components only receive them (they
 sit under the background, hidden); a timer lays them out as the design's label,
 big number + unit, heading and body texts.
 
-Theme: the two halves of the switch on page_ready set the global `light`, store
-it in the display's EEPROM and send "L" or "D" + LF. The HMI repaints itself, so
-the MCU does not need to know: picture N has its light twin at N + 45, and a
-timer moves whatever dark ID the MCU sends to that twin. The switch is drawn on
-every page but only works when the dispenser is ready.
+Theme: the sun/moon button on page_ready flips the global `light`, stores it in
+the display's EEPROM and sends "L" or "D" + LF. The HMI repaints itself, so the
+MCU does not need to know: picture N has its light twin at N + 45, and a timer
+moves whatever dark ID the MCU sends to that twin. The button is only on the
+ready page, so the theme cannot change during a transaction.
 
 On the dispensing page the firmware only sends ProgBar01.val. A timer mirrors
 that value into txtProgress and picks the matching water frame; it never
@@ -53,14 +53,14 @@ CORAL = color("#E46D70", "#D04449")
 # Picture IDs. NextionTheme.h DARK_THEME fixes 0, 13, 15-22 and the dispensing
 # code toggles p1 between 17 and 12; "px1" is an invisible filler.
 PICTURES = {
-    0: "bg", 1: "btn_no", 2: "btn_yes", 3: "theme_dark", 4: "art_paused", 5: "btn_no_down", 6: "btn_yes_down",
+    0: "bg", 1: "btn_no", 2: "btn_yes", 3: "px1", 4: "art_paused", 5: "btn_no_down", 6: "btn_yes_down",
     7: "px1", 8: "px1", 9: "px1", 10: "px1", 11: "px1", 12: "px1",
     13: "art_wifi_down", 14: "art_weighing", 15: "art_complete", 16: "art_ready", 17: "px1",
     18: "wifi_off", 19: "wifi_on", 20: "art_quota", 21: "art_alert", 22: "art_pending",
     **{23 + i: f"fill_{i * 5:03d}" for i in range(21)},
-    44: "theme_light",
+    44: "theme_toggle",
 }
-PIC_WEIGHING, PIC_FILL_0, PIC_THEME_LIGHT, PIC_THEME_DARK = 14, 23, 44, 3
+PIC_WEIGHING, PIC_FILL_0, PIC_TOGGLE = 14, 23, 44
 LIGHT = len(PICTURES)  # 45: offset from a dark picture to its light twin
 PICTURES.update({i + LIGHT: f"light_{PICTURES[i]}" for i in range(LIGHT)})
 
@@ -263,7 +263,7 @@ def build() -> Project:
 
     def header(page):
         """Wifi icon, and the time cut from "HH:MM Day, dd Mon yyyy" in txtPojokJamTgl."""
-        picture(page, "pWifi", 724, 30, 34, 32, 19)
+        picture(page, "pWifi", 724, 27, 34, 32, 19)
         text(page, "txtClock", 53, "clock", MUTED, maxl=24, x=620, w=92, xcen=2)
         variables(page, "vClockSeen", "vStamp")
         page.add("timer", "tmClock", tim=80, en=1, events={"timer": "\n".join(
@@ -276,11 +276,12 @@ def build() -> Project:
     text(page, "txtHariTgl", 131, "label", MUTED, maxl=40)
     text(page, "txtBoxJamTgl", 246, "big", TEXT, maxl=30, x=43, w=423)
     text(page, "txtMsgJam", 379, "body", TEXT, maxl=60, h=72)
-    picture(page, "pWifi", 724, 30, 34, 32, 19)
-    themed_picture(page, "mLight", 509, 26, 50, 36, PIC_THEME_LIGHT, events={"press": "\n".join(
-        when("light!=1", ["light=1", "wepo light,0", "printh 4C 0A", "page 0"]))})
-    themed_picture(page, "mDark", 559, 26, 50, 36, PIC_THEME_DARK, events={"press": "\n".join(
-        when("light==1", ["light=0", "wepo light,0", "printh 44 0A", "page 0"]))})
+    picture(page, "pWifi", 724, 27, 34, 32, 19)
+    themed_picture(page, "pTheme", 616, 8, 96, 72, PIC_TOGGLE, events={"press": "\n".join([
+        *themed_lines(["light=0", "printh 44 0A"], ["light=1", "printh 4C 0A"]),
+        "wepo light,0",
+        "page 0",  # reload so preinit repaints
+    ])})
 
     # ── 1: pause confirmation ────────────────────────────────────────────
     page = new_page("page_confirm", sources=["txtMsg01", "txtMsg02", "txtPojokJamTgl"])

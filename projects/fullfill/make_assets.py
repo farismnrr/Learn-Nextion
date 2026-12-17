@@ -16,14 +16,15 @@ OUT = pathlib.Path(__file__).resolve().parent / "assets"
 ART = (476, 84, 760, 388)  # art box: 284 x 304
 WIFI = (724, 30, 758, 62)
 BTN_NO, BTN_YES = (48, 343, 222, 408), (238, 343, 440, 408)
-TOGGLE_LIGHT, TOGGLE_DARK = (509, 26, 559, 62), (559, 26, 609, 62)  # halves of the drawn switch
+DRAWN_SWITCH = (506, 24, 612, 64)  # the design's two-icon switch: too small to hit, painted out
+TOGGLE = (616, 8, 712, 80)  # one button instead, left of the wifi icon, centred on the logo
 S = 4  # supersampling
 
 THEMES = {
-    "dark": dict(prefix="", bg=(8, 9, 11), ink=(245, 247, 250), accent=(96, 213, 239), alert=(230, 186, 107),
+    "dark": dict(prefix="", tile=(32, 52, 61), bg=(8, 9, 11), ink=(245, 247, 250), accent=(96, 213, 239), alert=(230, 186, 107),
                  red=(228, 109, 112), off=(96, 102, 108), no=(27, 31, 36), no_down=(48, 55, 63),
                  yes=(96, 213, 239), yes_down=(66, 170, 194)),
-    "light": dict(prefix="light_", bg=(245, 247, 250), ink=(21, 42, 59), accent=(8, 126, 164), alert=(183, 121, 31),
+    "light": dict(prefix="light_", tile=(210, 231, 241), bg=(245, 247, 250), ink=(21, 42, 59), accent=(8, 126, 164), alert=(183, 121, 31),
                   red=(208, 68, 73), off=(150, 163, 172), no=(223, 232, 238), no_down=(202, 215, 224),
                   yes=(8, 126, 164), yes_down=(6, 98, 128)),
 }
@@ -57,6 +58,17 @@ def wifi_arcs(d, x, y, step, width, color):
     d.ellipse(xy(x - width, y - width, x + width, y + width), fill=color)
 
 
+def erase(img, box):
+    """Fill the box by blending, row by row, the pixels on its left and right (a smooth glow)."""
+    left, top, right, bottom = box
+    for y in range(top, bottom):
+        a, b = img.getpixel((left - 1, y)), img.getpixel((right, y))
+        for x in range(left, right):
+            t = (x - left + 1) / (right - left + 1)
+            img.putpixel((x, y), tuple(round(m + (n - m) * t) for m, n in zip(a, b)))
+    return img
+
+
 def build(theme, c):
     def load(name):
         return Image.open(SRC / theme / name).convert("RGB")
@@ -64,7 +76,7 @@ def build(theme, c):
     def save(img, name):
         img.save(OUT / f"{c['prefix']}{name}.png", optimize=True)
 
-    bg = load("01_ready_background.png")
+    bg = erase(load("01_ready_background.png"), DRAWN_SWITCH)
     save(bg, "bg")
 
     # ── orb art (cropped with its exact background, so it covers what was there) ──
@@ -112,9 +124,20 @@ def build(theme, c):
         w, h = base.size
         save(overlay(base, lambda d: d.rounded_rectangle(xy(0, 0, w - 1, h - 1), radius=6 * S, fill=c[fill])), name)
 
-    # ── the switch is part of the background; these are its two touch areas ──
-    save(bg.crop(TOGGLE_LIGHT), "theme_light")
-    save(bg.crop(TOGGLE_DARK), "theme_dark")
+    # ── theme button: shows what a tap gives (sun in dark, moon in light) ──
+    # The circle is as tall as the logo; the picture around it is the larger touch area.
+    def icon_theme(d):
+        x, y, ink = 48, 36, c["accent"]
+        d.ellipse(xy(x - 19, y - 19, x + 19, y + 19), fill=c["tile"])
+        if theme == "dark":
+            d.ellipse(xy(x - 5.5, y - 5.5, x + 5.5, y + 5.5), outline=ink, width=round(2.5 * S))
+            for dx, dy in ((1, 0), (0, 1), (-1, 0), (0, -1), (.7, .7), (-.7, .7), (-.7, -.7), (.7, -.7)):
+                line(d, [(x + 9 * dx, y + 9 * dy), (x + 12 * dx, y + 12 * dy)], ink, 2)
+        else:
+            d.ellipse(xy(x - 10, y - 10, x + 10, y + 10), fill=ink)
+            d.ellipse(xy(x - 3, y - 14, x + 15, y + 4), fill=c["tile"])
+
+    save(overlay(bg.crop(TOGGLE), icon_theme), "theme_toggle")
     save(bg.crop((0, 0, 8, 8)), "px1")  # the editor rejects 1x1 pictures
 
 
