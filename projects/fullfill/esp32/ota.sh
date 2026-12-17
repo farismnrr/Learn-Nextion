@@ -33,5 +33,10 @@ fi
 echo "uploading $name to $host"
 # The password goes through stdin so it does not show up in the process list.
 printf 'user = "admin:%s"\n' "$password" |
-  "$curl" -K - --fail-with-body --progress-bar --max-time 900 -F "file=@$file" "$url"
+  "$curl" -K - --fail-with-body --progress-bar --max-time 900 -F "file=@$file" "$url" || {
+  status=$?
+  echo
+  [[ $name == *.tft ]] && echo "Upload gagal: cabut daya layar, colok lagi, lalu ulangi perintah ini." >&2
+  exit "$status"
+}
 echo

@@ -48,3 +48,8 @@ If a display upload is interrupted, power-cycle the display and upload again.
 ## Changing the web page
 
 Edit `web/console.html`, then run `python3 web/build.py` to regenerate `src/web_page.h`.
+
+## When an upload is cut off
+
+The display stays in upload mode: power-cycle it, then run the upload again. `http://fullfill.local/status`
+shows where the last upload stopped (`lastUpload`) and why the board last started (`reset`).

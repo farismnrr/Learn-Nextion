@@ -32,6 +32,10 @@ static uint32_t screenSince = 0, lastTick = 0, lastDetect = 0;
 static int fillPercent = 0;
 static String lastButton = "-";
 static bool uploadAllowed = false;
+static String uploadNote;  // why the last upload was cut off, for /status
+
+// The web server gives up, without answering, after 5 s of silence: too short for a weak hotspot.
+constexpr uint32_t UPLOAD_STALL_MS = 30000;
 
 static bool online() { return WiFi.status() == WL_CONNECTED; }
 
@@ -165,6 +169,20 @@ static String jsonText(const String &value) {
   return out + "\"";
 }
 
+// Why the board last started: tells a crash or a power dip apart from a normal boot.
+static const char *resetReason() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: return "power on";
+    case ESP_RST_SW: return "software";
+    case ESP_RST_PANIC: return "crash";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT: return "watchdog";
+    case ESP_RST_BROWNOUT: return "brownout";
+    default: return "other";
+  }
+}
+
 static void handleStatus() {
   if (!authed()) return;
   static const char *const names[] = {"ready", "quota", "fill", "confirm", "offline", "weighing", "done"};
@@ -175,7 +193,9 @@ static void handleStatus() {
   s += ",\"ip\":" + jsonText((online() ? WiFi.localIP() : WiFi.softAPIP()).toString());
   s += ",\"button\":" + jsonText(lastButton == "-" ? String() : lastButton);
   s += ",\"mode\":" + jsonText(autoDemo ? String("auto") : String(names[static_cast<int>(screen)]));
-  s += ",\"uptime\":" + String(millis() / 1000) + "}";
+  s += ",\"uptime\":" + String(millis() / 1000);
+  s += ",\"reset\":" + jsonText(resetReason());
+  s += ",\"lastUpload\":" + jsonText(uploadNote) + "}";
   server.send(200, "application/json", s);
 }
 
@@ -197,12 +217,16 @@ static void receiveTft() {
   if (upload.status == UPLOAD_FILE_START) {
     uploadAllowed = server.authenticate("admin", ADMIN_PASSWORD);
     if (!uploadAllowed) return;
+    server.client().setTimeout(UPLOAD_STALL_MS);
+    uploadNote = "";
     const uint32_t baud = server.hasArg("baud") ? server.arg("baud").toInt() : 512000;
     nextion.startUpload(server.arg("size").toInt(), baud);
     Serial.printf("[tft] start %s bytes at %lu\n", server.arg("size").c_str(), static_cast<unsigned long>(baud));
   } else if (upload.status == UPLOAD_FILE_WRITE && uploadAllowed) {
     nextion.writeUpload(upload.buf, upload.currentSize);
   } else if (upload.status == UPLOAD_FILE_ABORTED && uploadAllowed) {
+    uploadNote = "layar: koneksi putus setelah " + String(upload.totalSize) + " byte";
+    Serial.println("[tft] " + uploadNote);
     nextion.abortUpload();
   }
 }
@@ -223,12 +247,16 @@ static void receiveFirmware() {
   HTTPUpload &upload = server.upload();
   if (upload.status == UPLOAD_FILE_START) {
     uploadAllowed = server.authenticate("admin", ADMIN_PASSWORD);
-    if (uploadAllowed) Update.begin(UPDATE_SIZE_UNKNOWN);
+    if (!uploadAllowed) return;
+    server.client().setTimeout(UPLOAD_STALL_MS);
+    uploadNote = "";
+    Update.begin(UPDATE_SIZE_UNKNOWN);
   } else if (upload.status == UPLOAD_FILE_WRITE && uploadAllowed) {
     Update.write(upload.buf, upload.currentSize);
   } else if (upload.status == UPLOAD_FILE_END && uploadAllowed) {
     Update.end(true);
   } else if (upload.status == UPLOAD_FILE_ABORTED) {
+    uploadNote = "firmware: koneksi putus setelah " + String(upload.totalSize) + " byte";
     Update.abort();
   }
 }
@@ -246,6 +274,7 @@ static void finishFirmware() {
 static void startNetwork() {
   if (strlen(WIFI_SSID) > 0) {
     WiFi.mode(WIFI_STA);
+    WiFi.setSleep(false);  // modem sleep adds hundreds of ms of lag and stalls uploads
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
     const uint32_t start = millis();
     while (!online() && millis() - start < 15000) {
