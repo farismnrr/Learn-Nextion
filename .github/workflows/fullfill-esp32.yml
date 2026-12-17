@@ -1,0 +1,49 @@
+name: FullFill ESP32
+
+on:
+  push:
+    branches: [main]
+    paths: ["projects/fullfill/esp32/**", ".github/workflows/fullfill-esp32.yml"]
+  pull_request:
+    paths: ["projects/fullfill/esp32/**", ".github/workflows/fullfill-esp32.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: projects/fullfill/esp32
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v6
+        with:
+          path: ~/.platformio
+          key: platformio-${{ runner.os }}-${{ hashFiles('projects/fullfill/esp32/platformio.ini') }}
+      - run: pip install platformio==6.2.0
+      - name: Unit tests
+        run: pio test -e native
+      - name: Build (with the example credentials)
+        run: cp include/secrets.example.h include/secrets.h && pio run
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: projects/fullfill/esp32/web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: projects/fullfill/esp32/web/package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm test
