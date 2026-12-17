@@ -39,6 +39,16 @@ static bool mayChange() {
   return false;
 }
 
+// The page only changes with the firmware: the browser keeps its copy and asks by tag.
+static void handlePage() {
+  if (!authed()) return;
+  server.sendHeader("Cache-Control", "no-cache");
+  server.sendHeader("ETag", WEB_PAGE_ETAG);
+  if (server.header("If-None-Match") == WEB_PAGE_ETAG) return server.send(304);
+  server.sendHeader("Content-Encoding", "gzip");
+  server.send_P(200, "text/html", reinterpret_cast<PGM_P>(WEB_PAGE_GZ), sizeof(WEB_PAGE_GZ));
+}
+
 static void handleStatus() {
   if (!authed()) return;
   String s = "{\"model\":" + jsonText(nextion->connected() ? nextion->model() : String());
@@ -170,9 +180,7 @@ static void finishFirmware() {
 void startWeb(Nextion &display, Demo &screens) {
   nextion = &display;
   demo = &screens;
-  server.on("/", HTTP_GET, [] {
-    if (authed()) server.send_P(200, "text/html", WEB_PAGE);
-  });
+  server.on("/", HTTP_GET, handlePage);
   static const char *headers[] = {"X-FullFill", "If-None-Match"};
   server.collectHeaders(headers, 2);
   server.on("/status", HTTP_GET, handleStatus);

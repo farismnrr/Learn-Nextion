@@ -47,7 +47,7 @@ If a display upload is interrupted, power-cycle the display and upload again.
 
 ## Changing the web page
 
-Edit `web/console.html`, then run `python3 web/build.py` to regenerate `src/web_page.h`.
+Edit `web/src/`. The next `pio run` rebuilds `src/web_page.h` (generated, not committed).
 
 ## When an upload is cut off
 
