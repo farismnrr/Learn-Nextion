@@ -40,6 +40,9 @@ The console also shows what the board is doing: free RAM and flash, chip, Wi-Fi 
 log with a level filter, follow and download. The log holds the last 128 lines in RAM and is lost on
 restart. It covers the ESP32 only.
 
+The data partition of the default table (1.5 MiB) carries a LittleFS. It is formatted on first boot
+only if it is empty.
+
 Without a browser, from WSL:
 
 ```bash

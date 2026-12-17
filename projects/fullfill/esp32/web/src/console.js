@@ -39,8 +39,9 @@ function device(d){
   meter('ram',d.heapFree,d.heapTotal,kib,`dari ${kib(d.heapTotal)} heap internal`,
         `Minimum bebas: ${kib(d.heapMin)}`+(d.psramTotal?` · PSRAM ${mib(d.psramFree)}`:''));
   meter('app',d.appSize-d.sketchSize,d.appSize,mib,`dari ${mib(d.appSize)} partisi`,`Firmware: ${mib(d.sketchSize)}`);
-  d.fs?meter('fs',d.fs.total-d.fs.used,d.fs.total,mib,`dari ${mib(d.fs.total)} volume`,`Terpakai: ${mib(d.fs.used)}`)
-      :meter('fs',0,0,mib,'tidak dipakai','Tanpa filesystem');
+  if(!d.fs)meter('fs',0,0,mib,'tidak ada','Tanpa partisi data');
+  else if(d.fs.used===null)meter('fs',0,0,mib,`dari ${mib(d.fs.total)} partisi`,'Berisi data lain, tidak disentuh');
+  else meter('fs',d.fs.total-d.fs.used,d.fs.total,mib,`dari ${mib(d.fs.total)} volume`,`Terpakai: ${kib(d.fs.used)}`);
   $('soc').textContent=d.chip;
   $('cpu').textContent=d.cpuMHz+' MHz';
   $('flash').textContent=d.flashSize?decimal(d.flashSize/1048576,0)+' MiB':'N/A';

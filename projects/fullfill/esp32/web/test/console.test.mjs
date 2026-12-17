@@ -19,7 +19,7 @@ const html = readFileSync(htmlFile, 'utf8');
 const DEVICE = {
   heapFree: 223232, heapTotal: 327680, heapMin: 186368, psramFree: 0, psramTotal: 0,
   appSize: 3342336, sketchSize: 1131072, otaSize: 3342336, flashSize: 16777216,
-  chip: 'ESP32-S3', cpuMHz: 240, rssi: -58, fs: null,
+  chip: 'ESP32-S3', cpuMHz: 240, rssi: -58, fs: { total: 1572864, used: 8192 },
 };
 let board;
 const reset = () => {
@@ -40,7 +40,7 @@ const server = http.createServer((q, r) => {
     if (url.pathname === '/') { r.setHeader('content-type', 'text/html; charset=utf-8'); return r.end(html); }
     if (url.pathname === '/status') {
       return json({ model: 'NX8048P050_011R', baud: 9600, online: true, ssid: 'Lab WiFi', ip: '192.168.137.106',
-                    button: '', mode: board.mode, uptime: 140, device: DEVICE });
+                    button: '', mode: board.mode, uptime: 140, device: { ...DEVICE, ...(board.fs && { fs: board.fs }) } });
     }
     const since = Number(url.searchParams.get('since'));
     const lines = board.lines.filter(l => l[0] >= since).slice(0, 40);
@@ -89,17 +89,27 @@ test('the theme follows the system, can be switched and is remembered', async ()
   await page.close();
 });
 
-test('device figures are shown, and a missing filesystem says N/A', async () => {
+test('device figures are shown', async () => {
   const page = await open();
   assert.equal(await text(page, 'ramFree'), '218 KiB');
   assert.equal(await text(page, 'ramOf'), 'dari 320 KiB heap internal');
   assert.equal(await text(page, 'appFree'), '2,1 MiB');
-  assert.equal(await text(page, 'fsFree'), 'N/A');
+  assert.equal(await text(page, 'fsFree'), '1,5 MiB');
+  assert.equal(await text(page, 'fsOf'), 'dari 1,5 MiB volume');
+  assert.equal(await text(page, 'fsNote'), 'Terpakai: 8 KiB');
   assert.equal(await text(page, 'soc'), 'ESP32-S3');
   assert.equal(await text(page, 'cpu'), '240 MHz');
   assert.equal(await text(page, 'flash'), '16 MiB');
   assert.equal(await text(page, 'rssi'), '-58 dBm');
   assert.equal(await page.getAttribute('#ramBar >> xpath=..', 'aria-valuenow'), '68');
+  await page.close();
+});
+
+test('a data partition that is not mounted shows its size only', async () => {
+  board.fs = { total: 1572864, used: null };
+  const page = await open();
+  assert.equal(await text(page, 'fsFree'), 'N/A');
+  assert.equal(await text(page, 'fsOf'), 'dari 1,5 MiB partisi');
   await page.close();
 });
 

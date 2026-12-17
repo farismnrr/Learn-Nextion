@@ -1,13 +1,50 @@
 #include "telemetry.h"
 
+#include <LittleFS.h>
 #include <esp_flash.h>
 #include <esp_ota_ops.h>
+#include <esp_partition.h>
 
 #include "config.h"
+#include "logger.h"
 
 namespace {
 uint32_t appSize = 0, sketchSize = 0, nextSize = 0, flashSize = 0;
+uint32_t fsTotal = 0, fsUsed = 0;
+bool fsMounted = false;
+
+// Erased flash reads as all ones.
+bool blank(const esp_partition_t *partition) {
+  static uint32_t block[1024];
+  for (size_t at = 0; at < partition->size; at += sizeof(block)) {
+    if (esp_partition_read(partition, at, block, sizeof(block)) != ESP_OK) return false;
+    for (uint32_t word : block) {
+      if (word != 0xFFFFFFFF) return false;
+    }
+  }
+  return true;
 }
+
+// The data partition ("spiffs" in the default table) holds a LittleFS. It is only
+// formatted when it is empty: whatever else may be in it is left alone.
+void mountFilesystem() {
+  const esp_partition_t *partition =
+      esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, nullptr);
+  if (!partition) return;
+  fsTotal = partition->size;
+  fsMounted = LittleFS.begin(false);
+  if (!fsMounted && blank(partition)) {
+    fsMounted = LittleFS.begin(true);
+    if (fsMounted) logger::info("SYSTEM", "Filesystem baru dibuat di partisi kosong");
+  }
+  if (!fsMounted) {
+    logger::warn("SYSTEM", "Partisi data tidak dipasang: isinya bukan LittleFS");
+    return;
+  }
+  fsTotal = LittleFS.totalBytes();
+  fsUsed = LittleFS.usedBytes();  // nothing writes to it yet, so once is enough
+}
+}  // namespace
 
 void beginTelemetry() {
   const esp_partition_t *running = esp_ota_get_running_partition();
@@ -16,6 +53,7 @@ void beginTelemetry() {
   nextSize = next ? next->size : 0;
   sketchSize = ESP.getSketchSize();  // slow: it reads the whole image, so only once
   if (esp_flash_get_physical_size(nullptr, &flashSize) != ESP_OK) flashSize = 0;
+  mountFilesystem();
 }
 
 size_t otaCapacity() { return nextSize; }
@@ -48,6 +86,10 @@ String deviceJson() {
   s += ",\"chip\":\"" + String(ESP.getChipModel()) + "\"";
   s += ",\"cpuMHz\":" + String(getCpuFrequencyMhz());
   s += ",\"rssi\":" + (online() ? String(WiFi.RSSI()) : String("null"));
-  s += ",\"fs\":null}";  // no filesystem is used
+  // null: no data partition. "used" null: the partition is there but not mounted.
+  s += ",\"fs\":";
+  if (!fsTotal) s += "null";
+  else s += "{\"total\":" + String(fsTotal) + ",\"used\":" + (fsMounted ? String(fsUsed) : String("null")) + "}";
+  s += "}";
   return s;
 }
