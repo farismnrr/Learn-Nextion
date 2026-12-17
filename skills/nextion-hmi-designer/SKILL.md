@@ -14,7 +14,7 @@ Proven end to end on 2026-12-17: `examples/dispenser_dashboard.py` → `Dispense
 28 components, 3 Inter fonts). The editor opened it, compiled it with 0 errors and 0 warnings, and in
 the simulator every button sent the expected MCU frame.
 
-Second reference, with images: `../projects/fullfill/build_hmi.py` (5" Intelligent, 44 pictures, 5 pages,
+Second reference, with images: `../projects/fullfill/build_hmi.py` (5" Intelligent, dual theme, 90 pictures, 5 pages,
 drop-in for an existing firmware). Copy it when a design package supplies artwork.
 
 ## Where things are
@@ -188,3 +188,8 @@ The details are in `checksum.py` and `hmi_writer.py`. The source is newmatik/nex
   dismissed (OK) before the next import; typing while it is open imports nothing.
 - A masked (black) rectangle in a screenshot can be a window of a non-granted app, such as an admin
   PowerShell, hiding editor dialogs. Ask the user to close it.
+- Intelligent series repaints whatever lies above a component it redraws, so overlapping text boxes erase
+  each other even when empty: `vis obj,0` the ones a screen does not use.
+- A unit that must follow a number of any width ("1.500 ml") can be one glyph of the number font:
+  `zifont.render_ttf(..., extra={"~": (ttf, " ml", 34, 0.7)})`.
+- The editor's "File name" box keeps about 250 characters: import pictures in batches.

@@ -1,19 +1,24 @@
-"""FullFill V6 — Nextion 5" Intelligent (NX8048P050_011, 800x480).
+"""FullFill V7 — Nextion 5" Intelligent (NX8048P050_011, 800x480), light and dark.
 
     ../../agent-harness/.venv/bin/python build_hmi.py
 
-Writes out/GUI_Fullfill_V6.HMI in the style of the fullfill_nextion_v6 design,
-as a drop-in replacement for gui/GUI_Fullfill_Dark-theme-v0443.HMI: page order,
-component names, picture IDs and button events match what FullFIll_Teensy
+Writes out/GUI_Fullfill_V7.HMI in the style of the fullfill_nextion_v7_dual_theme
+design, as a drop-in replacement for gui/GUI_Fullfill_Dark-theme-v0443.HMI: page
+order, component names, picture IDs and button events match what FullFIll_Teensy
 (branch prod_02_02_049) sends, so the firmware needs no change.
 
 Pages: 0 page_ready, 1 page_confirm, 2 page_form_ii, 3 page_form_iii,
        4 page_from_iv (dispensing).
 
-Light mode: the sun/moon button on page_ready flips the global `light`, stores it
-in the display's EEPROM and sends "L" or "D" + LF. The HMI repaints itself, so
+The Teensy sends whole sentences. The txtMsg components only receive them (they
+sit under the background, hidden); a timer lays them out as the design's label,
+big number + unit, heading and body texts.
+
+Theme: the two halves of the switch on page_ready set the global `light`, store
+it in the display's EEPROM and send "L" or "D" + LF. The HMI repaints itself, so
 the MCU does not need to know: picture N has its light twin at N + 45, and a
-timer moves whatever dark ID the MCU sends to that twin.
+timer moves whatever dark ID the MCU sends to that twin. The switch is drawn on
+every page but only works when the dispenser is ready.
 
 On the dispensing page the firmware only sends ProgBar01.val. A timer mirrors
 that value into txtProgress and picks the matching water frame; it never
@@ -23,33 +28,41 @@ invents progress.
 import math
 import pathlib
 
+from PIL import ImageFont
+
 from cli_anything.nextion.core import zifont
 from cli_anything.nextion.core.hmi_writer import Project, rgb565
 
 HERE = pathlib.Path(__file__).resolve().parent
 
-BG, CARD = rgb565("#08090B"), rgb565("#1B1F24")
-TEXT, MUTED = rgb565("#F5F7FA"), rgb565("#A7B0B7")
-GREEN, AMBER, CORAL = rgb565("#40D99A"), rgb565("#E6BA6B"), rgb565("#E46D70")
+
+def color(dark, light):
+    return rgb565(dark), rgb565(light)
+
+
+# (dark, light) pairs from the design package.
+BG = color("#08090B", "#F5F7FA")
+CARD = color("#1B1F24", "#DFE8EE")
+TEXT = color("#F5F7FA", "#152A3B")
+MUTED = color("#A7B0B7", "#526575")
+ON_PRIMARY = color("#08090B", "#FFFFFF")
+GREEN = color("#40D99A", "#168457")
+AMBER = color("#E6BA6B", "#B7791F")
+CORAL = color("#E46D70", "#D04449")
 
 # Picture IDs. NextionTheme.h DARK_THEME fixes 0, 13, 15-22 and the dispensing
 # code toggles p1 between 17 and 12; "px1" is an invisible filler.
 PICTURES = {
-    0: "bg", 1: "btn_no", 2: "btn_yes", 3: "px1", 4: "art_paused", 5: "btn_no_down", 6: "btn_yes_down",
+    0: "bg", 1: "btn_no", 2: "btn_yes", 3: "theme_dark", 4: "art_paused", 5: "btn_no_down", 6: "btn_yes_down",
     7: "px1", 8: "px1", 9: "px1", 10: "px1", 11: "px1", 12: "px1",
     13: "art_wifi_down", 14: "art_weighing", 15: "art_complete", 16: "art_ready", 17: "px1",
     18: "wifi_off", 19: "wifi_on", 20: "art_quota", 21: "art_alert", 22: "art_pending",
     **{23 + i: f"fill_{i * 5:03d}" for i in range(21)},
+    44: "theme_light",
 }
-PIC_FILL_0 = 23
-PIC_TOGGLE = 44
-PICTURES[PIC_TOGGLE] = "toggle"
+PIC_WEIGHING, PIC_FILL_0, PIC_THEME_LIGHT, PIC_THEME_DARK = 14, 23, 44, 3
 LIGHT = len(PICTURES)  # 45: offset from a dark picture to its light twin
 PICTURES.update({i + LIGHT: f"light_{PICTURES[i]}" for i in range(LIGHT)})
-
-LIGHT_COLOR = {BG: rgb565("#F4F6F7"), CARD: rgb565("#E3E8EB"), TEXT: rgb565("#14181C"),
-               MUTED: rgb565("#5E6872"), GREEN: rgb565("#12A36D"), AMBER: rgb565("#B7791F"),
-               CORAL: rgb565("#D04449")}
 
 PROGRAM = """int sys0=0,sys1=0,sys2=0,light=0
 baud=9600
@@ -63,70 +76,122 @@ if(light!=1)
 printh 00 00 00 ff ff ff 88 ff ff ff
 page 0"""
 
+# Sentences the Teensy sends that get their own layout.
+QUOTA_PREFIX = "Kuota Air Anda yang Tersedia"
+USED_PREFIX = "Pemakaian Air Anda"
+WEIGHING = "Silakan menunggu, sedang proses penimbangan"
+# Characters per line that keep a message inside the 422 px column.
+WRAP_LABEL, WRAP_HEAD, WRAP_BODY = 34, 17, 40
 
-# Characters per line that keep every firmware message inside the 420 px column.
-WRAP = {"txtMsg01": 34, "txtMsg02": 17, "txtMsg03": 41}
+
+def when(condition, then, otherwise=None):
+    lines = [f"if({condition})", "{", *("  " + l for l in then), "}"]
+    if otherwise:
+        lines[-1] = "}else"
+        lines += ["{", *("  " + l for l in otherwise), "}"]
+    return lines
 
 
-def word_wrap(obj, seen, limit):
-    """Nextion's isbr breaks mid-word, so re-break new text at spaces."""
-    return "\n".join([
-        f"if({obj}.txt!={seen}.txt)",
+def themed_lines(light_lines, dark_lines):
+    return when("light==1", light_lines, dark_lines)
+
+
+def wrap(src, dst, limit):
+    """Copy src.txt to dst.txt, breaking at spaces (isbr alone breaks mid-word)."""
+    return [
+        'vOut.txt=""',
+        'vLine.txt=""',
+        "vI.val=0",
+        f'spstr {src}.txt,vWord.txt," ",vI.val',
+        'while(vWord.txt!="")',
         "{",
-        '  vOut.txt=""',
-        '  vLine.txt=""',
-        "  vI.val=0",
-        f'  spstr {obj}.txt,vWord.txt," ",vI.val',
-        '  while(vWord.txt!="")',
-        "  {",
-        "    vTry.txt=vLine.txt",
-        '    if(vTry.txt!="")',
-        "    {",
-        '      vTry.txt+=" "',
-        "    }",
-        "    vTry.txt+=vWord.txt",
-        "    strlen vTry.txt,sys0",
-        '    if(vLine.txt=="")',
-        "    {",
-        "      sys0=0",
-        "    }",
-        f"    if(sys0>{limit})",
-        "    {",
-        "      vOut.txt+=vLine.txt",
-        r'      vOut.txt+="\r"',
-        "      vLine.txt=vWord.txt",
-        "    }else",
-        "    {",
-        "      vLine.txt=vTry.txt",
-        "    }",
-        "    vI.val++",
-        f'    spstr {obj}.txt,vWord.txt," ",vI.val',
-        "  }",
-        "  vOut.txt+=vLine.txt",
-        f"  {obj}.txt=vOut.txt",
-        f"  {seen}.txt=vOut.txt",
+        "  vTry.txt=vLine.txt",
+        *("  " + l for l in when('vTry.txt!=""', ['vTry.txt+=" "'])),
+        "  vTry.txt+=vWord.txt",
+        "  strlen vTry.txt,sys0",
+        *("  " + l for l in when('vLine.txt==""', ["sys0=0"])),
+        *("  " + l for l in when(f"sys0>{limit}", ["vOut.txt+=vLine.txt", r'vOut.txt+="\r"', "vLine.txt=vWord.txt"],
+                                 ["vLine.txt=vTry.txt"])),
+        "  vI.val++",
+        f'  spstr {src}.txt,vWord.txt," ",vI.val',
         "}",
-    ])
-
-
-def if_light(light_lines, dark_lines):
-    return "\n".join(["if(light==1)", "{", *("  " + l for l in light_lines), "}else", "{",
-                      *("  " + l for l in dark_lines), "}"])
+        "vOut.txt+=vLine.txt",
+        f"{dst}.txt=vOut.txt",
+    ]
 
 
 def follow_theme(objects):
     """Move picture IDs sent by the MCU to the twin of the current theme."""
-    lines = []
-    for obj in objects:
-        lines += [if_light(
-            [f"if({obj}.pic<{LIGHT})", "{", f"  {obj}.pic={obj}.pic+{LIGHT}", "}"],
-            [f"if({obj}.pic>={LIGHT})", "{", f"  {obj}.pic={obj}.pic-{LIGHT}", "}"])]
-    return "\n".join(lines)
+    return themed_lines(
+        [l for obj in objects for l in when(f"{obj}.pic<{LIGHT}", [f"{obj}.pic={obj}.pic+{LIGHT}"])],
+        [l for obj in objects for l in when(f"{obj}.pic>={LIGHT}", [f"{obj}.pic={obj}.pic-{LIGHT}"])])
 
 
-def bar_colors(green, amber, coral):
-    return [f"ProgBar01.pco={green}", "if(vLast.val<=75)", "{", f"  ProgBar01.pco={amber}", "}",
-            "if(vLast.val<=50)", "{", f"  ProgBar01.pco={coral}", "}"]
+def show_number():
+    """vValue as the big number with its unit; very long values fall back to the heading font."""
+    return ["strlen vValue.txt,sys0",
+            *when("sys0>8", ["vis vHead,1", "vHead.txt=vValue.txt", 'vHead.txt+=" ml"'],
+                  ["vis vNum,1", "vNum.txt=vValue.txt", 'vNum.txt+="~"'])]
+
+
+def render_messages():
+    """Lay the three sentences out; runs when any of them changed.
+
+    These boxes overlap, and the display repaints whatever lies above a component
+    it redraws, so the ones a screen does not use stay hidden.
+    """
+    views = ("vLabel", "vHead", "vNum", "vDetail", "vBody", "vBody2")
+    return [
+        "vKey.txt=txtMsg01.txt",
+        'vKey.txt+="|"',
+        "vKey.txt+=txtMsg02.txt",
+        'vKey.txt+="|"',
+        "vKey.txt+=txtMsg03.txt",
+        *when("vKey.txt!=vSeen.txt", [
+            "vSeen.txt=vKey.txt",
+            *(f'{v}.txt=""' for v in views),
+            *(f"vis {v},0" for v in ("vHead", "vNum", "vDetail", "vBody2")),
+            *themed_lines([f"vLabel.pco={MUTED[1]}"], [f"vLabel.pco={MUTED[0]}"]),
+            "vMode.val=0",
+            'spstr txtMsg02.txt,vTry.txt,": ",0',
+            'spstr txtMsg02.txt,vWord.txt,": ",1',
+            'spstr vWord.txt,vValue.txt," ",0',
+            *when(f'vTry.txt=="{QUOTA_PREFIX}"', ["vMode.val=1"]),
+            *when(f'vTry.txt=="{USED_PREFIX}"', ["vMode.val=2"]),
+            *when(f'txtMsg01.txt=="{WEIGHING}"', ["vMode.val=3"]),
+            *when("vMode.val==1", [
+                *when('txtMsg01.txt=="Hallo"', ['vLabel.txt="Kuota air tersedia"'],
+                      wrap("txtMsg01", "vLabel", WRAP_LABEL)),
+                *show_number(),
+                *when('txtMsg01.txt=="Hallo"',
+                      ['vBody.txt="Gunakan sensor touchless"', "vis vBody2,1", 'vBody2.txt="untuk mengalirkan air."'],
+                      wrap("txtMsg03", "vBody", WRAP_BODY)),
+            ]),
+            *when("vMode.val==2", [
+                *themed_lines([f"vLabel.pco={GREEN[1]}"], [f"vLabel.pco={GREEN[0]}"]),
+                'vLabel.txt="Transaksi selesai"',
+                *show_number(),
+                "vis vDetail,1",
+                'vDetail.txt="Pemakaian air Anda"',
+                'vBody.txt="Silakan ambil tumbler Anda."',
+            ]),
+            *when("vMode.val==3", [
+                'vLabel.txt="Pengisian selesai"',
+                "vis vHead,1",
+                r'vHead.txt="Sedang\rmenimbang"',
+                'vBody.txt="Jangan ambil tumbler Anda."',
+                "vis vBody2,1",
+                'vBody2.txt="Silakan tunggu."',
+                *themed_lines([f"p1.pic={PIC_WEIGHING + LIGHT}"], [f"p1.pic={PIC_WEIGHING}"]),
+            ]),
+            *when("vMode.val==0", [
+                "vis vHead,1",
+                *when('txtMsg02.txt==""', wrap("txtMsg01", "vHead", WRAP_HEAD),
+                      [*wrap("txtMsg01", "vLabel", WRAP_LABEL), *wrap("txtMsg02", "vHead", WRAP_HEAD)]),
+                *wrap("txtMsg03", "vBody", WRAP_BODY),
+            ]),
+        ]),
+    ]
 
 
 def build() -> Project:
@@ -136,126 +201,164 @@ def build() -> Project:
         name = PICTURES[i]
         p.add_picture((HERE / "pictures" / f"{name}.is").read_bytes(), (HERE / "pictures" / f"{name}.i").read_bytes())
 
-    def font(weight, px):
-        return p.add_font(zifont.render_ttf(str(HERE / "fonts" / f"Lato-{weight}.ttf"), math.ceil(px * 1.2),
-                                            f"Lato_{weight}_{px}", size_px=px))
+    def ttf(weight):
+        return str(HERE / "fonts" / f"Lato-{weight}.ttf")
 
-    clock_font, body, label, heading, big = (font("Regular", 22), font("Regular", 23), font("Regular", 27),
-                                             font("Regular", 48), font("Light", 108))
+    fonts = {}  # name -> (index, cell height, distance from the cell top to the baseline)
+
+    def font(key, weight, px, **kwargs):
+        height = math.ceil(px * 1.2)
+        data = zifont.render_ttf(ttf(weight), height, f"Lato_{weight}_{px}", size_px=px, **kwargs)
+        size = px
+        while sum(ImageFont.truetype(ttf(weight), size).getmetrics()) > height:
+            size -= 1
+        asc, desc = ImageFont.truetype(ttf(weight), size).getmetrics()
+        fonts[key] = (p.add_font(data), height, (height - asc - desc) // 2 + asc)
+
+    font("clock", "Regular", 22)
+    font("body", "Regular", 23)
+    font("label", "Regular", 27)
+    font("bold", "Bold", 27)
+    font("head", "Regular", 48)
+    font("num", "Light", 91, extra={"~": (ttf("Regular"), " ml", 34, 0.7)})
+    font("big", "Light", 108)
 
     themes = {}  # page name -> [(attribute, dark value, light value)]
 
     def themed(page, attr, dark, light):
         themes.setdefault(page.name, []).append((attr, dark, light))
 
-    def text(page, name, x, y, w, h, fnt, color, maxl, txt="", xcen=0, ycen=1, wrap=0, vscope=1):
+    def text(page, name, baseline, fnt, pair, maxl=150, x=48, w=422, h=None, txt="", xcen=0, ycen=0):
+        """A text whose first line sits on the design's baseline."""
+        index, cell, ascent = fonts[fnt]
+        h = h or cell
+        y = baseline - ascent - (h - cell if ycen == 2 else 0)
         themed(page, f"{name}.picc", 0, LIGHT)
-        themed(page, f"{name}.pco", color, LIGHT_COLOR[color])
+        themed(page, f"{name}.pco", *pair)
         # sta=0 crops the full-screen background, so text sits on the artwork without a box.
-        page.add("text", name, x=x, y=y, w=w, h=h, font=fnt, pco=color, txt=txt, txt_maxl=maxl, sta=0, picc=0,
-                 xcen=xcen, ycen=ycen, isbr=wrap, vscope=vscope, borderw=0)
+        page.add("text", name, x=x, y=y, w=w, h=h, font=index, pco=pair[0], txt=txt, txt_maxl=maxl, sta=0, picc=0,
+                 xcen=xcen, ycen=ycen, isbr=1 if h > cell else 0, vscope=0, borderw=0)
 
-    def picture(page, name, x, y, w, h, pic, vscope=1):
-        page.add("picture", name, x=x, y=y, w=w, h=h, pic=pic, vscope=vscope)
+    def picture(page, name, x, y, w, h, pic, vscope=1, **kwargs):
+        page.add("picture", name, x=x, y=y, w=w, h=h, pic=pic, vscope=vscope, **kwargs)
 
-    def new_page(name, vscope=1):
-        page = p.add_page(name, bco=BG)
-        picture(page, "mainBackground", 0, 0, 800, 480, 0, vscope=vscope)
-        themed(page, "mainBackground.pic", 0, LIGHT)
+    def themed_picture(page, name, x, y, w, h, pic, vscope=1, **kwargs):
+        picture(page, name, x, y, w, h, pic, vscope, **kwargs)
+        themed(page, f"{name}.pic", pic, pic + LIGHT)
+
+    def new_page(name, sources=(), vscope=1):
+        page = p.add_page(name, bco=BG[0])
+        # What the MCU writes into: added first so the background covers them, then hidden.
+        for row, source in enumerate(sources):
+            page.add("text", source, x=0, y=30 * row, w=40, h=28, font=fonts["clock"][0], txt="", txt_maxl=150, sta=0, picc=0,
+                     vscope=1, borderw=0)
+        if sources:
+            page.components[0].events["codesloadend"] = "\n".join(f"vis {s},0" for s in sources)
+        themed_picture(page, "mainBackground", 0, 0, 800, 480, 0, vscope=vscope)
         return page
 
-    def header(page, clock=True):
+    def variables(page, *names):
+        for name in names:
+            page.add("variable", name, sta=1, txt="", txt_maxl=460 if name in ("vKey", "vSeen") else 150)
+
+    def header(page):
+        """Wifi icon, and the time cut from "HH:MM Day, dd Mon yyyy" in txtPojokJamTgl."""
         picture(page, "pWifi", 724, 30, 34, 32, 19)
-        if clock:
-            text(page, "txtPojokJamTgl", 440, 28, 274, 34, clock_font, MUTED, 30, xcen=2)
+        text(page, "txtClock", 53, "clock", MUTED, maxl=24, x=620, w=92, xcen=2)
+        variables(page, "vClockSeen", "vStamp")
+        page.add("timer", "tmClock", tim=80, en=1, events={"timer": "\n".join(
+            when("txtPojokJamTgl.txt!=vClockSeen.txt",
+                 ["vClockSeen.txt=txtPojokJamTgl.txt", 'spstr txtPojokJamTgl.txt,vStamp.txt," ",0',
+                  "txtClock.txt=vStamp.txt"]))})
 
     # ── 0: ready ─────────────────────────────────────────────────────────
-    page = new_page("page_ready")
-    text(page, "txtAmPm", 48, 282, 80, 34, label, TEXT, 10)
-    text(page, "txtHariTgl", 48, 96, 420, 40, label, MUTED, 40)
-    text(page, "txtMsgJam", 48, 350, 420, 72, body, TEXT, 60, ycen=0, wrap=1)
-    header(page, clock=False)
-    text(page, "txtBoxJamTgl", 43, 146, 425, 132, big, TEXT, 30)
-    page.add("picture", "pTheme", x=652, y=18, w=56, h=56, pic=PIC_TOGGLE, events={"press": "\n".join([
-        if_light(["light=0", "printh 44 0A"], ["light=1", "printh 4C 0A"]),
-        "wepo light,0",
-        "page 0",  # reload so preinit repaints
-    ])})
-    themed(page, "pTheme.pic", PIC_TOGGLE, PIC_TOGGLE + LIGHT)
+    page = new_page("page_ready", sources=["txtAmPm"])
+    text(page, "txtHariTgl", 131, "label", MUTED, maxl=40)
+    text(page, "txtBoxJamTgl", 246, "big", TEXT, maxl=30, x=43, w=423)
+    text(page, "txtMsgJam", 379, "body", TEXT, maxl=60, h=72)
+    picture(page, "pWifi", 724, 30, 34, 32, 19)
+    themed_picture(page, "mLight", 509, 26, 50, 36, PIC_THEME_LIGHT, events={"press": "\n".join(
+        when("light!=1", ["light=1", "wepo light,0", "printh 4C 0A", "page 0"]))})
+    themed_picture(page, "mDark", 559, 26, 50, 36, PIC_THEME_DARK, events={"press": "\n".join(
+        when("light==1", ["light=0", "wepo light,0", "printh 44 0A", "page 0"]))})
 
     # ── 1: pause confirmation ────────────────────────────────────────────
-    page = new_page("page_confirm")
-    picture(page, "pArt", 476, 84, 284, 304, 4, vscope=0)
-    themed(page, "pArt.pic", 4, 4 + LIGHT)
-    text(page, "txtMsg01", 48, 96, 420, 40, label, MUTED, 120, txt="Pengisian dijeda")
-    text(page, "txtMsg02", 48, 158, 420, 124, heading, TEXT, 120, txt="Lanjutkan\r\npengisian?", ycen=0, wrap=1)
-    button = dict(sta=2, style=0, borderw=0, font=label, txt_maxl=10)
-    page.add("button", "btnConfirmNo", x=48, y=343, w=174, h=65, pic=1, pic2=5, pco=TEXT, pco2=TEXT, txt="Tidak",
-             events={"press": "printh 30\nprinth 0A\npage 0"}, **button)
-    page.add("button", "btnConfirmYes", x=238, y=343, w=202, h=65, pic=2, pic2=6, pco=BG, pco2=BG, txt="Ya",
-             events={"press": "printh 31\nprinth 0A\npage 0"}, **button)
-    for name, pic, pic2, color in (("btnConfirmNo", 1, 5, TEXT), ("btnConfirmYes", 2, 6, BG)):
+    page = new_page("page_confirm", sources=["txtMsg01", "txtMsg02", "txtPojokJamTgl"])
+    themed_picture(page, "pArt", 476, 84, 284, 304, 4, vscope=0)
+    text(page, "vLabel", 131, "label", MUTED, txt="Pengisian dijeda")
+    text(page, "vHead", 209, "head", TEXT, txt="Lanjutkan\r\npengisian?", h=116)
+    for name, x, w, pic, pic2, pair, face, label, frame in (
+            ("btnConfirmNo", 48, 174, 1, 5, TEXT, "label", "Tidak", "30"),
+            ("btnConfirmYes", 238, 202, 2, 6, ON_PRIMARY, "bold", "Ya", "31")):
+        page.add("button", name, x=x, y=343, w=w, h=65, pic=pic, pic2=pic2, pco=pair[0], pco2=pair[0], txt=label,
+                 sta=2, style=0, borderw=0, font=fonts[face][0], txt_maxl=10,
+                 events={"press": f"printh {frame}\nprinth 0A\npage 0"})
         themed(page, f"{name}.pic", pic, pic + LIGHT)
         themed(page, f"{name}.pic2", pic2, pic2 + LIGHT)
-        themed(page, f"{name}.pco", color, LIGHT_COLOR[color])
-        themed(page, f"{name}.pco2", color, LIGHT_COLOR[color])
+        themed(page, f"{name}.pco", *pair)
+        themed(page, f"{name}.pco2", *pair)
     header(page)
 
-    # ── 2 and 3: status screens (label, headline, instruction, artwork) ──
+    # ── 2 and 3: status screens ──────────────────────────────────────────
     for name in ("page_form_ii", "page_form_iii"):
-        page = new_page(name)
-        text(page, "txtMsg01", 48, 58, 420, 78, label, MUTED, 150, ycen=2, wrap=1)
-        text(page, "txtMsg02", 48, 152, 420, 180, heading, TEXT, 150, ycen=0, wrap=1)
-        text(page, "txtMsg03", 48, 346, 420, 96, body, TEXT, 120, ycen=0, wrap=1)
+        page = new_page(name, sources=["txtMsg01", "txtMsg02", "txtMsg03", "txtPojokJamTgl"])
         picture(page, "p1", 476, 84, 284, 304, 16)
         header(page)
-        for var in ("vWord", "vLine", "vTry", "vOut"):
-            page.add("variable", var, sta=1, txt="", txt_maxl=150)
-        for var in ("vSeen1", "vSeen2", "vSeen3"):  # global like the texts, or a revisit would re-wrap them
-            page.add("variable", var, sta=1, txt="", txt_maxl=150, vscope=1)
+        text(page, "vLabel", 131, "label", MUTED, h=78, ycen=2)
+        text(page, "vHead", 209, "head", TEXT, h=180)
+        text(page, "vNum", 246, "num", TEXT, maxl=20, x=43, w=430)
+        text(page, "vDetail", 287, "body", MUTED, maxl=40)
+        text(page, "vBody", 379, "body", TEXT, h=72)
+        text(page, "vBody2", 408, "body", MUTED, maxl=50)
+        variables(page, "vKey", "vSeen", "vWord", "vLine", "vTry", "vOut", "vValue")
         page.add("variable", "vI", sta=0, val=0)
-        page.add("timer", "tmWrap", tim=50, en=1, events={"timer": "\n".join(
-            word_wrap(obj, f"vSeen{n}", limit) for n, (obj, limit) in enumerate(WRAP.items(), 1))})
+        page.add("variable", "vMode", sta=0, val=0)
+        page.add("timer", "tmView", tim=50, en=1, events={"timer": "\n".join(render_messages())})
 
     # ── 4: dispensing ────────────────────────────────────────────────────
-    page = new_page("page_from_iv", vscope=0)
+    page = new_page("page_from_iv", sources=["txtMsg01", "txtMsg02", "txtMsg03", "txtPojokJamTgl"], vscope=0)
     picture(page, "p1", 0, 0, 8, 8, 17)  # the firmware toggles it 17/12 on each step; kept invisible
-    picture(page, "pFill", 476, 84, 284, 304, PIC_FILL_0, vscope=0)
-    themed(page, "pFill.pic", PIC_FILL_0, PIC_FILL_0 + LIGHT)
-    text(page, "txtMsg01", 48, 60, 8, 8, clock_font, TEXT, 150)
-    text(page, "txtMsg02", 48, 96, 420, 40, label, MUTED, 150, txt="Sedang Mengalirkan Air")
-    text(page, "txtProgress", 43, 146, 425, 132, big, TEXT, 4, txt="0%", vscope=0)
-    page.add("progress", "ProgBar01", x=48, y=285, w=392, h=8, sta=0, val=0, bco=CARD, pco=GREEN)
-    themed(page, "ProgBar01.bco", CARD, LIGHT_COLOR[CARD])
-    themed(page, "ProgBar01.pco", GREEN, LIGHT_COLOR[GREEN])
-    text(page, "txtMsg03", 48, 350, 420, 72, body, TEXT, 120, txt="Jangan Dipindah Tunggu Hingga Selesai",
-         ycen=0, wrap=1)
+    themed_picture(page, "pFill", 476, 84, 284, 304, PIC_FILL_0, vscope=0)
+    text(page, "vLabel", 131, "label", MUTED, txt="Sedang mengalirkan air")
+    text(page, "txtProgress", 246, "big", TEXT, maxl=4, x=43, w=423, txt="0%")
+    page.add("progress", "ProgBar01", x=48, y=285, w=392, h=8, sta=0, val=0, bco=CARD[0], pco=GREEN[0])
+    themed(page, "ProgBar01.bco", *CARD)
+    themed(page, "ProgBar01.pco", *GREEN)
+    text(page, "vBody", 379, "body", TEXT, txt="Jangan pindahkan tumbler.")
+    text(page, "vBody2", 408, "body", MUTED, txt="Tunggu hingga selesai.")
     header(page)
-    page.add("variable", "vLast", sta=0, val=255)
-    page.add("timer", "tmFill", tim=100, en=1, events={"timer": "\n".join([
-        "if(ProgBar01.val!=vLast.val)",
-        "{",
-        "  vLast.val=ProgBar01.val",
-        f"  pFill.pic=vLast.val/5+{PIC_FILL_0}",
-        "  covx vLast.val,txtProgress.txt,0,0",
-        '  txtProgress.txt+="%"',
+
+    def bar_colors(theme):
         # the firmware sends pure red/yellow/green just before val; same bands, design colours
-        if_light([f"pFill.pic=pFill.pic+{LIGHT}", *bar_colors(*(LIGHT_COLOR[c] for c in (GREEN, AMBER, CORAL)))],
-                 bar_colors(GREEN, AMBER, CORAL)),
-        "}",
-    ])})
-    # Repaint on every page load (the Teensy firmware also forces .pco to white at boot),
-    # and keep following the theme for pictures the MCU changes afterwards.
+        return [f"ProgBar01.pco={GREEN[theme]}",
+                *when("vLast.val<=75", [f"ProgBar01.pco={AMBER[theme]}"]),
+                *when("vLast.val<=50", [f"ProgBar01.pco={CORAL[theme]}"])]
+
+    page.add("variable", "vLast", sta=0, val=255)
+    page.add("timer", "tmFill", tim=100, en=1, events={"timer": "\n".join(when("ProgBar01.val!=vLast.val", [
+        "vLast.val=ProgBar01.val",
+        f"pFill.pic=vLast.val/5+{PIC_FILL_0}",
+        "covx vLast.val,txtProgress.txt,0,0",
+        'txtProgress.txt+="%"',
+        *themed_lines([f"pFill.pic=pFill.pic+{LIGHT}", *bar_colors(1)], bar_colors(0)),
+    ]))})
+
+    # Set the theme on every page load, and keep following it for pictures the MCU sets afterwards.
     for page in p.pages:
         entries = themes[page.name]
         remap = [c.name for c in page.components if c.name in ("p1", "pWifi")]
         page.components[0].events["codesload"] = "\n".join([
-            if_light([f"{attr}={light}" for attr, _, light in entries], [f"{attr}={dark}" for attr, dark, _ in entries]),
-            follow_theme(remap)])
-        page.add("timer", "tmTheme", tim=50, en=1, events={"timer": follow_theme(remap)})
+            *themed_lines([f"{attr}={light}" for attr, _, light in entries],
+                          [f"{attr}={dark}" for attr, dark, _ in entries]),
+            *(follow_theme(remap) if remap else [])])
+        # The Teensy also sets mainBackground.pic (dark ID). Redrawing only the background would
+        # erase the texts, so reload the page: preinit picks the right one.
+        watch = when("light==1", when(f"mainBackground.pic<{LIGHT}", ["page dp"]))
+        page.add("timer", "tmTheme", tim=50, en=1, events={"timer": "\n".join(
+            [*(follow_theme(remap) if remap else []), *watch])})
     return p
 
 
 if __name__ == "__main__":
     (HERE / "out").mkdir(exist_ok=True)
-    print(build().save(str(HERE / "out" / "GUI_Fullfill_V6.HMI")))
+    print(build().save(str(HERE / "out" / "GUI_Fullfill_V7.HMI")))

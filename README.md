@@ -16,7 +16,7 @@ cd agent-harness && python3 -m venv .venv && .venv/bin/pip install -e . pillow p
 cd projects/fullfill && ../../agent-harness/.venv/bin/python build_hmi.py
 ```
 
-Open `out/GUI_Fullfill_V6.HMI` in Nextion Editor and compile it to get the `.tft`.
+Open `out/GUI_Fullfill_V7.HMI` in Nextion Editor and compile it to get the `.tft`.
 
 ## Firmware
 

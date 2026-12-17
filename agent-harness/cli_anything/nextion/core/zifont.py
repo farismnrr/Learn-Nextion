@@ -155,8 +155,13 @@ def read_zi(blob: bytes) -> dict:
 
 
 def render_ttf(ttf_path: str, height: int, name: str | None = None, encoding: str = "iso-8859-1",
-               size_px: int | None = None) -> bytes:
-    """Rasterize a TrueType/OpenType font to a .zi of the given pixel height."""
+               size_px: int | None = None, extra: dict | None = None) -> bytes:
+    """Rasterize a TrueType/OpenType font to a .zi of the given pixel height.
+
+    ``extra`` redraws single characters as small text on the same baseline:
+    ``{"~": (ttf_path, " ml", 34, 0.7)}`` makes "~" a lighter unit suffix that
+    follows a number of any width.
+    """
     try:
         from PIL import Image, ImageDraw, ImageFont
     except ImportError as exc:
@@ -177,10 +182,14 @@ def render_ttf(ttf_path: str, height: int, name: str | None = None, encoding: st
     for cp in range(0x20, 0x100):
         ch = bytes([cp]).decode("latin-1")
         printable = cp < 0x7F or cp >= 0xA0
-        width = max(1, round(font.getlength(ch))) if printable else max(1, height // 4)
+        text, face, fill = ch, font, 255
+        if extra and ch in extra:
+            path, text, small, opacity = extra[ch]
+            face, fill = ImageFont.truetype(path, small), round(255 * opacity)
+        width = max(1, round(face.getlength(text))) if printable else max(1, height // 4)
         img = Image.new("L", (width, height), 0)
-        if printable and ch != " ":
-            ImageDraw.Draw(img).text((0, top + asc), ch, font=font, fill=255, anchor="ls")
+        if printable and text != " ":
+            ImageDraw.Draw(img).text((0, top + asc), text, font=face, fill=fill, anchor="ls")
         px = [v >> 5 for v in img.getdata()]
         glyphs.append((cp, width, px))
     return build_zi(name or f"font_{height}", height, glyphs, encoding)

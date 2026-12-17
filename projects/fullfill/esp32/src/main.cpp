@@ -1,4 +1,4 @@
-// FullFill V6 on ESP32-S3: drives the Nextion with the same names and values as
+// FullFill V7 on ESP32-S3: drives the Nextion with the same names and values as
 // FullFIll_Teensy, shows demo screens (no sensors yet), and updates the display
 // (.tft) and itself (.bin) over WiFi.
 #include <Arduino.h>
@@ -20,9 +20,9 @@
 static_assert(sizeof(ADMIN_PASSWORD) > 8, "ADMIN_PASSWORD needs at least 8 characters");
 
 // Picture IDs, fixed by the HMI (NextionTheme.h DARK_THEME).
-constexpr int PIC_WIFI_DOWN = 13, PIC_FILLING = 17, PIC_WIFI_OFF = 18, PIC_WIFI_ON = 19, PIC_QUOTA = 20;
+constexpr int PIC_WIFI_DOWN = 13, PIC_USED = 15, PIC_FILLING = 17, PIC_WIFI_OFF = 18, PIC_WIFI_ON = 19, PIC_QUOTA = 20;
 
-enum class Screen { Ready, Quota, Fill, Confirm, Offline };
+enum class Screen { Ready, Quota, Fill, Confirm, Offline, Weighing, Done };
 
 static Nextion nextion;
 static WebServer server(80);
@@ -47,9 +47,31 @@ static String clockText(const char *format) {
   return buffer;
 }
 
+static const char *const DAYS[] = {"Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"};
+static const char *const MONTHS[] = {"Januari", "Februari", "Maret",     "April",   "Mei",      "Juni",
+                                     "Juli",    "Agustus",  "September", "Oktober", "November", "Desember"};
+
+// "Kamis, 17 Desember 2026"
+static String longDate() {
+  struct tm now;
+  if (!clockReady() || !getLocalTime(&now, 5)) return "";
+  return String(DAYS[now.tm_wday]) + ", " + now.tm_mday + " " + MONTHS[now.tm_mon] + " " + (now.tm_year + 1900);
+}
+
+// The HMI shows only the time, cut from this "HH:MM date" string like the Teensy's.
 static void header() {
   nextion.num("pWifi.pic", nextion.art(online() ? PIC_WIFI_ON : PIC_WIFI_OFF));
-  nextion.text("txtPojokJamTgl", clockText("%H:%M  %d/%m/%Y"));
+  nextion.text("txtPojokJamTgl", clockText("%H:%M %d/%m/%Y"));
+}
+
+// The three sentences of a status screen, as FullFIll_Teensy words them.
+static void messages(int picture, const char *first, const char *second, const char *third) {
+  nextion.cmd("page 3");
+  nextion.num("p1.pic", nextion.art(picture));
+  nextion.text("txtMsg01", first);
+  nextion.text("txtMsg02", second);
+  nextion.text("txtMsg03", third);
+  header();
 }
 
 // Live parts of the ready screen: a dot animation while joining WiFi and fetching the time.
@@ -61,9 +83,9 @@ static void drawReady() {
     nextion.text("txtBoxJamTgl", dots[millis() / 400 % 3]);
     nextion.text("txtMsgJam", "Menyiapkan Dispenser");
   } else {
-    nextion.text("txtHariTgl", clockReady() ? clockText("%d/%m/%Y") : String("Jam belum tersinkron"));
+    nextion.text("txtHariTgl", clockReady() ? longDate() : String("Jam belum tersinkron"));
     nextion.text("txtBoxJamTgl", clockReady() ? clockText("%H:%M") : String("--:--"));
-    nextion.text("txtMsgJam", "Dispenser Siap Digunakan");
+    nextion.text("txtMsgJam", "Dispenser siap digunakan");
   }
 }
 
@@ -76,12 +98,14 @@ static void show(Screen next) {
       drawReady();
       break;
     case Screen::Quota:
-      nextion.cmd("page 3");
-      nextion.num("p1.pic", nextion.art(PIC_QUOTA));
-      nextion.text("txtMsg01", "Hallo");
-      nextion.text("txtMsg02", "Kuota Air Anda yang Tersedia: 1500 ml");
-      nextion.text("txtMsg03", "Gunakan Sensor Touchless Untuk Alirkan Air ke Tumbler Anda");
-      header();
+      messages(PIC_QUOTA, "Hallo", "Kuota Air Anda yang Tersedia: 1.500,00 ml",
+               "Gunakan Sensor Touchless Untuk Alirkan Air ke Tumbler Anda");
+      break;
+    case Screen::Weighing:
+      messages(PIC_USED, "Silakan menunggu, sedang proses penimbangan", "", "Jangan Ambil Tumbler Anda");
+      break;
+    case Screen::Done:
+      messages(PIC_USED, "Transaksi Anda Sudah Selesai", "Pemakaian Air Anda: 296,58 ml", "Silakan Ambil Tumbler Anda");
       break;
     case Screen::Fill:
       fillPercent = 0;
@@ -118,7 +142,9 @@ static void demoTick() {
   if (!autoDemo || (screen == Screen::Ready && loading())) return;
   if (screen == Screen::Ready && age > 5000) show(Screen::Quota);
   else if (screen == Screen::Quota && age > 5000) show(Screen::Fill);
-  else if (screen == Screen::Fill && age > 18000) show(Screen::Ready);
+  else if (screen == Screen::Fill && age > 18000) show(Screen::Weighing);
+  else if (screen == Screen::Weighing && age > 3000) show(Screen::Done);
+  else if (screen == Screen::Done && age > 5000) show(Screen::Ready);
 }
 
 // ── web ──────────────────────────────────────────────────────────────────
@@ -141,7 +167,7 @@ static String jsonText(const String &value) {
 
 static void handleStatus() {
   if (!authed()) return;
-  static const char *const names[] = {"ready", "quota", "fill", "confirm", "offline"};
+  static const char *const names[] = {"ready", "quota", "fill", "confirm", "offline", "weighing", "done"};
   String s = "{\"model\":" + jsonText(nextion.connected() ? nextion.model() : String());
   s += ",\"baud\":" + String(nextion.baud());
   s += ",\"online\":" + String(online() ? "true" : "false");

@@ -1,4 +1,4 @@
-# FullFill V6 on ESP32-S3
+# FullFill V7 on ESP32-S3
 
 Drives the Nextion with demo screens (no sensors yet) and updates the display and the board over WiFi.
 
@@ -40,7 +40,11 @@ Without a browser, from WSL:
 
 ```bash
 ./ota.sh                                                              # build and update the ESP32
-./ota.sh /mnt/c/Users/<you>/Downloads/nx_test/GUI_Fullfill_V6.tft # update the display
+./ota.sh /mnt/c/Users/<you>/Downloads/nx_test/GUI_Fullfill_V7.tft # update the display
 ```
 
 If a display upload is interrupted, power-cycle the display and upload again.
+
+## Changing the web page
+
+Edit `web/console.html`, then run `python3 web/build.py` to regenerate `src/web_page.h`.

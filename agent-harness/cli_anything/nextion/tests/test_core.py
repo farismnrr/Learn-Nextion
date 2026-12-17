@@ -359,3 +359,17 @@ class TestWriter:
         assert home.component("j0").attributes["val"] == 65
         with pytest.raises(ValueError):
             p.add_picture(b"not a picture", b"nor this")
+
+
+def test_font_unit_suffix_glyph():
+    import pathlib
+
+    pytest.importorskip("PIL")
+    from cli_anything.nextion.core import zifont
+
+    ttf = str(pathlib.Path(__file__).resolve().parents[3] / "examples" / "fonts" / "Inter-Regular.ttf")
+    plain = zifont.read_zi(zifont.render_ttf(ttf, 40, "f"))
+    suffixed = zifont.read_zi(zifont.render_ttf(ttf, 40, "f", extra={"~": (ttf, " ml", 20, 0.7)}))
+    width = lambda font, ch: font["glyphs"][ord(ch)][0]
+    assert width(suffixed, "~") > width(plain, "~")
+    assert width(suffixed, "1") == width(plain, "1")
