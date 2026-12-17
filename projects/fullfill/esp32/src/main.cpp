@@ -7,6 +7,7 @@
 
 #include "config.h"
 #include "demo.h"
+#include "device_lock.h"
 #include "logger.h"
 #include "nextion.h"
 #include "ota_health.h"
@@ -15,10 +16,7 @@
 
 static Nextion nextion;
 static Demo demo(nextion);
-static uint32_t lastDetect = 0, readySince = 0;
-
-// How long the console must have been up before a new firmware is kept.
-constexpr uint32_t HEALTHY_AFTER_MS = 20000;
+static uint32_t lastDetect = 0;
 
 static void logDisplay() {
   if (nextion.connected()) logger::info("NEXTION", "Serial aktif: %s, %lu baud", nextion.model().c_str(), static_cast<unsigned long>(nextion.baud()));
@@ -52,6 +50,7 @@ static void startNetwork() {
     logger::warn("WIFI", "Mode hotspot FullFill-S3, IP %s", WiFi.softAPIP().toString().c_str());
   }
   MDNS.begin("fullfill");
+  MDNS.addService("https", "tcp", 443);
   configTzTime("WIB-7", "pool.ntp.org");
 }
 
@@ -66,27 +65,18 @@ void setup() {
   logDisplay();
   demo.show(Screen::Ready);
   startNetwork();
-  startWeb(nextion, demo);
+  const bool serving = startWeb(nextion, demo);
+  if (!serving) {
+    logger::error("WEB", "Server HTTPS gagal jalan");
+    if (firmwarePending()) ESP.restart();  // back to the firmware that could be reached
+  }
+  std::lock_guard<std::mutex> lock(deviceLock);
   demo.show(Screen::Ready);
-  readySince = millis();
 }
 
-void loop() {
-  handleWeb();
-
-  static bool confirmed = false;
-  if (!confirmed && millis() - readySince > HEALTHY_AFTER_MS) {
-    confirmFirmware();
-    confirmed = true;
-  }
-
-  // The hotspot may come up after the board did: keep trying to join it.
-  static uint32_t lastJoin = 0;
-  if (strlen(WIFI_SSID) > 0 && !online() && WiFi.softAPgetStationNum() == 0 && millis() - lastJoin > 30000) {
-    lastJoin = millis();
-    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  }
-
+// Buttons, detection and the demo screens, while no web request is using the display.
+static void serveDisplay() {
+  std::lock_guard<std::mutex> lock(deviceLock);
   const int button = nextion.pollButton();
   if (button == 2) {  // the display reloaded its ready page in the other theme
     demo.themeReloaded();
@@ -112,5 +102,16 @@ void loop() {
   }
 
   demo.tick();
+}
+
+void loop() {
+  // The hotspot may come up after the board did: keep trying to join it.
+  static uint32_t lastJoin = 0;
+  if (strlen(WIFI_SSID) > 0 && !online() && WiFi.softAPgetStationNum() == 0 && millis() - lastJoin > 30000) {
+    lastJoin = millis();
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  }
+
+  serveDisplay();
   delay(2);
 }

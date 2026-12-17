@@ -175,8 +175,7 @@ test('screen buttons and uploads send the console header', async () => {
   assert.equal(await text(page, 'pct'), '100%');
   const [screen, firmware] = board.posts;
   assert.equal(screen.query.name, 'quota');
-  assert.deepEqual([firmware.path, firmware.query.size], ['/firmware', '5000']);
-  assert.ok(firmware.bytes > 5000);
+  assert.deepEqual([firmware.path, firmware.bytes], ['/firmware', 5000]);  // the file itself, no form around it
   await page.close();
 });
 

@@ -1,75 +1,113 @@
 #include "web.h"
 
 #include <Update.h>
-#include <WebServer.h>
+#include <esp_https_server.h>
+#include <esp_tls.h>
 
 #include "config.h"
+#include "device_lock.h"
+#include "httputil.h"
 #include "logger.h"
 #include "ota_health.h"
 #include "telemetry.h"
+#include "tls_cert.h"
 #include "web_page.h"
 
-static WebServer server(80);
-static Nextion *nextion = nullptr;
-static Demo *demo = nullptr;
-static bool uploadAllowed = false;
-static String uploadRefused;  // why this upload is not being written
-static String uploadNote;  // why the last upload was cut off, for /status
+namespace {
 
-// The web server gives up, without answering, after 5 s of silence: too short for a weak hotspot.
+Nextion *nextion = nullptr;
+Demo *demo = nullptr;
+String uploadNote;  // why the last upload was cut off, for /status
+
+// An upload is given up after this long without a byte: a weak hotspot can stall for a while.
 constexpr uint32_t UPLOAD_STALL_MS = 30000;
 
-static bool authed() {
-  if (server.authenticate("admin", ADMIN_PASSWORD)) return true;
-  server.requestAuthentication();
+String jsonText(const String &value) { return devlog::jsonString(value.c_str()).c_str(); }
+
+String header(httpd_req_t *req, const char *name) {
+  char value[256];
+  return httpd_req_get_hdr_value_str(req, name, value, sizeof(value)) == ESP_OK ? String(value) : String();
+}
+
+String arg(httpd_req_t *req, const char *name) {
+  char query[128], value[32];
+  if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK) return String();
+  return httpd_query_key_value(query, name, value, sizeof(value)) == ESP_OK ? String(value) : String();
+}
+
+esp_err_t reply(httpd_req_t *req, const char *status, const char *type, const String &body) {
+  httpd_resp_set_status(req, status);
+  httpd_resp_set_type(req, type);
+  httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
+  return httpd_resp_send(req, body.c_str(), body.length());
+}
+
+esp_err_t text(httpd_req_t *req, const char *status, const String &body) {
+  return reply(req, status, "text/plain", body);
+}
+
+bool authed(httpd_req_t *req) {
+  if (httputil::basicAuthMatches(header(req, "Authorization").c_str(), "admin", ADMIN_PASSWORD)) {
+    // Someone reaching the console over HTTPS is the proof a new firmware is good.
+    static bool confirmed = false;
+    if (!confirmed) confirmFirmware();
+    confirmed = true;
+    return true;
+  }
+  httpd_resp_set_hdr(req, "WWW-Authenticate", "Basic realm=\"FullFill\"");
+  text(req, "401 Unauthorized", "Login dulu");
   return false;
 }
 
-static String jsonText(const String &value) { return devlog::jsonString(value.c_str()).c_str(); }
-
 // A browser sends the saved password with requests other websites make, too. Only
 // this console (and ota.sh) can add a custom header, so a change requires it.
-static bool sameConsole() { return server.header("X-FullFill") == "1"; }
-
-static bool mayChange() {
-  if (!authed()) return false;
-  if (sameConsole()) return true;
-  logger::warn("WEB", "Permintaan %s ditolak: bukan dari console", server.uri().c_str());
-  server.send(403, "text/plain", "Ditolak: kirim dari halaman console");
+bool mayChange(httpd_req_t *req) {
+  if (!authed(req)) return false;
+  if (header(req, "X-FullFill") == "1") return true;
+  logger::warn("WEB", "Permintaan %s ditolak: bukan dari console", req->uri);
+  text(req, "403 Forbidden", "Ditolak: kirim dari halaman console");
   return false;
 }
 
 // The page only changes with the firmware: the browser keeps its copy and asks by tag.
-static void handlePage() {
-  if (!authed()) return;
-  server.sendHeader("Cache-Control", "no-cache");
-  server.sendHeader("ETag", WEB_PAGE_ETAG);
-  if (server.header("If-None-Match") == WEB_PAGE_ETAG) return server.send(304);
-  server.sendHeader("Content-Encoding", "gzip");
-  server.send_P(200, "text/html", reinterpret_cast<PGM_P>(WEB_PAGE_GZ), sizeof(WEB_PAGE_GZ));
+esp_err_t handlePage(httpd_req_t *req) {
+  if (!authed(req)) return ESP_OK;
+  httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+  httpd_resp_set_hdr(req, "ETag", WEB_PAGE_ETAG);
+  if (header(req, "If-None-Match") == WEB_PAGE_ETAG) {
+    httpd_resp_set_status(req, "304 Not Modified");
+    return httpd_resp_send(req, nullptr, 0);
+  }
+  httpd_resp_set_type(req, "text/html");
+  httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+  return httpd_resp_send(req, reinterpret_cast<const char *>(WEB_PAGE_GZ), sizeof(WEB_PAGE_GZ));
 }
 
-static void handleStatus() {
-  if (!authed()) return;
-  String s = "{\"model\":" + jsonText(nextion->connected() ? nextion->model() : String());
-  s += ",\"baud\":" + String(nextion->baud());
+esp_err_t handleStatus(httpd_req_t *req) {
+  if (!authed(req)) return ESP_OK;
+  String s;
+  {
+    std::lock_guard<std::mutex> lock(deviceLock);
+    s = "{\"model\":" + jsonText(nextion->connected() ? nextion->model() : String());
+    s += ",\"baud\":" + String(nextion->baud());
+    s += ",\"button\":" + jsonText(demo->lastButton());
+    s += ",\"mode\":" + jsonText(String(demo->modeName()));
+  }
   s += ",\"online\":" + String(online() ? "true" : "false");
   s += ",\"ssid\":" + jsonText(online() ? WiFi.SSID() : String());
   s += ",\"ip\":" + jsonText((online() ? WiFi.localIP() : WiFi.softAPIP()).toString());
-  s += ",\"button\":" + jsonText(demo->lastButton());
-  s += ",\"mode\":" + jsonText(String(demo->modeName()));
   s += ",\"uptime\":" + String(millis() / 1000);
   s += ",\"reset\":" + jsonText(resetReason());
   s += ",\"lastUpload\":" + jsonText(uploadNote);
   s += ",\"device\":" + deviceJson() + "}";
-  server.send(200, "application/json", s);
+  return reply(req, "200 OK", "application/json", s);
 }
 
 // Lines numbered `since` or later, a few at a time.
-static void handleLogs() {
-  if (!authed()) return;
+esp_err_t handleLogs(httpd_req_t *req) {
+  if (!authed(req)) return ESP_OK;
   constexpr int MAX_LINES = 40;
-  uint32_t since = strtoul(server.arg("since").c_str(), nullptr, 10);
+  uint32_t since = strtoul(arg(req, "since").c_str(), nullptr, 10);
   const uint32_t first = logger::first();
   const uint32_t lost = since > 0 && since < first ? first - since : 0;
   if (since < first) since = first;
@@ -83,112 +121,159 @@ static void handleLogs() {
     lines += jsonText(e.source) + "," + jsonText(e.message) + "]";
     since = e.seq + 1;
   }
-  server.send(200, "application/json",
-              "{\"boot\":" + String(logger::bootId()) + ",\"next\":" + String(since) + ",\"lost\":" + String(lost) +
-                  ",\"lines\":[" + lines + "]}");
+  return reply(req, "200 OK", "application/json",
+               "{\"boot\":" + String(logger::bootId()) + ",\"next\":" + String(since) + ",\"lost\":" + String(lost) +
+                   ",\"lines\":[" + lines + "]}");
 }
 
-static void handleScreen() {
-  if (!mayChange()) return;
-  const String name = server.arg("name");
-  if (!demo->select(name)) return server.send(400, "text/plain", "unknown screen");
+esp_err_t handleScreen(httpd_req_t *req) {
+  if (!mayChange(req)) return ESP_OK;
+  const String name = arg(req, "name");
+  std::lock_guard<std::mutex> lock(deviceLock);
+  if (!demo->select(name)) return text(req, "400 Bad Request", "unknown screen");
   logger::info("DEMO", "Mode layar: %s", name.c_str());
-  server.send(200, "text/plain", "ok");
+  return text(req, "200 OK", "ok");
 }
 
-static void receiveTft() {
-  HTTPUpload &upload = server.upload();
-  if (upload.status == UPLOAD_FILE_START) {
-    uploadAllowed = server.authenticate("admin", ADMIN_PASSWORD) && sameConsole();
-    if (!uploadAllowed) return;
-    server.client().setTimeout(UPLOAD_STALL_MS);
-    uploadNote = "";
-    const uint32_t baud = server.hasArg("baud") ? server.arg("baud").toInt() : 512000;
-    logger::info("TFT", "Upload mulai: %ld byte, %lu baud", server.arg("size").toInt(), static_cast<unsigned long>(baud));
-    if (!nextion->startUpload(server.arg("size").toInt(), baud)) logger::error("TFT", "%s", nextion->error().c_str());
-  } else if (upload.status == UPLOAD_FILE_WRITE && uploadAllowed) {
-    nextion->writeUpload(upload.buf, upload.currentSize);
-  } else if (upload.status == UPLOAD_FILE_ABORTED && uploadAllowed) {
-    uploadNote = "layar: koneksi putus setelah " + String(upload.totalSize) + " byte";
-    logger::error("TFT", "Upload putus setelah %u byte", static_cast<unsigned>(upload.totalSize));
-    nextion->abortUpload();
-    uploadAllowed = false;
-  }
-}
-
-static void finishTft() {
-  const bool received = uploadAllowed;
-  uploadAllowed = false;
-  if (!mayChange()) return;
-  const bool ok = received && nextion->finishUpload();
-  if (ok) logger::info("TFT", "Layar sudah diupdate");
-  if (!ok) {
-    const String why = received && nextion->error().length() ? nextion->error() : String("no file received");
-    logger::error("TFT", "Upload gagal: %s", why.c_str());
-    return server.send(500, "text/plain", "Gagal: " + why);
-  }
-  server.send(200, "text/plain", "Layar sudah diupdate");
-  demo->show(Screen::Ready);
-}
-
-static void receiveFirmware() {
-  HTTPUpload &upload = server.upload();
-  if (upload.status == UPLOAD_FILE_START) {
-    uploadRefused = "";
-    uploadAllowed = server.authenticate("admin", ADMIN_PASSWORD) && sameConsole();
-    if (!uploadAllowed) return;
-    server.client().setTimeout(UPLOAD_STALL_MS);
-    uploadNote = "";
-    // The client says how big the file is, so a wrong one is turned away before writing.
-    const size_t size = strtoul(server.arg("size").c_str(), nullptr, 10);
-    if (size > otaCapacity()) {
-      uploadRefused = "file lebih besar dari partisi OTA";
-      return;
+// Feeds the request body, which is the file itself, to `take` piece by piece.
+// False when the connection closed or nothing came for UPLOAD_STALL_MS.
+template <typename Take>
+bool readBody(httpd_req_t *req, size_t &received, Take take) {
+  static uint8_t buffer[2048];  // the server has one task: one request at a time
+  received = 0;
+  uint32_t lastData = millis();
+  while (received < req->content_len) {
+    const int n = httpd_req_recv(req, reinterpret_cast<char *>(buffer), min(sizeof(buffer), req->content_len - received));
+    if (n > 0) {
+      take(buffer, static_cast<size_t>(n));
+      received += n;
+      lastData = millis();
+    } else {
+      const bool quiet = n == HTTPD_SOCK_ERR_TIMEOUT || n == ESP_TLS_ERR_SSL_WANT_READ || n == ESP_TLS_ERR_SSL_TIMEOUT;
+      if (!quiet || millis() - lastData >= UPLOAD_STALL_MS) return false;
     }
-    logger::info("OTA", "Upload firmware mulai: %u byte", static_cast<unsigned>(size));
-    confirmFirmware();  // it served this request: keep it as the one to fall back to
-    Update.begin(UPDATE_SIZE_UNKNOWN);
-  } else if (upload.status == UPLOAD_FILE_WRITE && uploadAllowed && !uploadRefused.length()) {
-    Update.write(upload.buf, upload.currentSize);
-  } else if (upload.status == UPLOAD_FILE_END && uploadAllowed && !uploadRefused.length()) {
-    Update.end(true);
-  } else if (upload.status == UPLOAD_FILE_ABORTED) {
-    uploadNote = "firmware: koneksi putus setelah " + String(upload.totalSize) + " byte";
-    logger::error("OTA", "Upload putus setelah %u byte", static_cast<unsigned>(upload.totalSize));
-    Update.abort();
-    uploadAllowed = false;
   }
+  return true;
 }
 
-static void finishFirmware() {
-  const bool received = uploadAllowed;
-  uploadAllowed = false;
-  if (!mayChange()) return;
-  if (!received || uploadRefused.length() || Update.hasError() || !Update.isFinished()) {
-    const String why = uploadRefused.length() ? uploadRefused
-                       : received             ? String(Update.errorString())
-                                              : String("no file received");
+esp_err_t handleTft(httpd_req_t *req) {
+  if (!mayChange(req)) return ESP_OK;
+  uploadNote = "";
+  const String wanted = arg(req, "baud");
+  const uint32_t baud = wanted.length() ? wanted.toInt() : 512000;
+  std::lock_guard<std::mutex> lock(deviceLock);  // the display is ours until the file is in
+  logger::info("TFT", "Upload mulai: %u byte, %lu baud", static_cast<unsigned>(req->content_len),
+               static_cast<unsigned long>(baud));
+  if (!nextion->startUpload(req->content_len, baud)) logger::error("TFT", "%s", nextion->error().c_str());
+
+  size_t received;
+  if (!readBody(req, received, [](uint8_t *data, size_t length) { nextion->writeUpload(data, length); })) {
+    uploadNote = "layar: koneksi putus setelah " + String(received) + " byte";
+    logger::error("TFT", "Upload putus setelah %u byte", static_cast<unsigned>(received));
+    nextion->abortUpload();
+    return ESP_FAIL;
+  }
+  if (!nextion->finishUpload()) {
+    const String why = nextion->error().length() ? nextion->error() : String("no file received");
+    logger::error("TFT", "Upload gagal: %s", why.c_str());
+    return text(req, "500 Internal Server Error", "Gagal: " + why);
+  }
+  logger::info("TFT", "Layar sudah diupdate");
+  text(req, "200 OK", "Layar sudah diupdate");
+  demo->show(Screen::Ready);
+  return ESP_OK;
+}
+
+esp_err_t handleFirmware(httpd_req_t *req) {
+  if (!mayChange(req)) return ESP_OK;
+  uploadNote = "";
+  const size_t size = req->content_len;
+  if (size == 0 || size > otaCapacity()) {
+    logger::error("OTA", "Upload ditolak: %u byte", static_cast<unsigned>(size));
+    return text(req, "500 Internal Server Error", "Gagal: file kosong atau lebih besar dari partisi OTA");
+  }
+  logger::info("OTA", "Upload firmware mulai: %u byte", static_cast<unsigned>(size));
+  Update.begin(size);
+
+  size_t received;
+  if (!readBody(req, received, [](uint8_t *data, size_t length) { Update.write(data, length); })) {
+    uploadNote = "firmware: koneksi putus setelah " + String(received) + " byte";
+    logger::error("OTA", "Upload putus setelah %u byte", static_cast<unsigned>(received));
+    Update.abort();
+    return ESP_FAIL;
+  }
+  if (!Update.end() || Update.hasError()) {
+    const String why = Update.errorString();
     logger::error("OTA", "Upload gagal: %s", why.c_str());
-    return server.send(500, "text/plain", "Gagal: " + why);
+    return text(req, "500 Internal Server Error", "Gagal: " + why);
   }
   logger::info("OTA", "Firmware terpasang, restart");
-  server.send(200, "text/plain", "Firmware terpasang, ESP32 restart");
+  text(req, "200 OK", "Firmware terpasang, ESP32 restart");
   delay(500);
   ESP.restart();
+  return ESP_OK;
 }
 
-void startWeb(Nextion &display, Demo &screens) {
+// Plain HTTP serves nothing and asks for no password: it points at HTTPS.
+esp_err_t redirect(httpd_req_t *req) {
+  const String fallback = (online() ? WiFi.localIP() : WiFi.softAPIP()).toString();
+  const std::string to = httputil::httpsLocation(header(req, "Host").c_str(), fallback.c_str(), req->uri);
+  // Temporary, so a board that rolled back to older firmware is not stuck behind a cached redirect.
+  httpd_resp_set_status(req, "307 Temporary Redirect");
+  httpd_resp_set_hdr(req, "Location", to.c_str());
+  return httpd_resp_send(req, nullptr, 0);
+}
+
+void route(httpd_handle_t server, const char *uri, httpd_method_t method, esp_err_t (*handler)(httpd_req_t *)) {
+  httpd_uri_t entry = {};
+  entry.uri = uri;
+  entry.method = method;
+  entry.handler = handler;
+  httpd_register_uri_handler(server, &entry);
+}
+
+void startRedirect() {
+  httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+  config.max_open_sockets = 2;
+  config.max_req_hdr_len = 2048;
+  config.lru_purge_enable = true;
+  config.uri_match_fn = httpd_uri_match_wildcard;
+  httpd_handle_t server = nullptr;
+  if (httpd_start(&server, &config) != ESP_OK) {
+    logger::warn("WEB", "Redirect HTTP tidak jalan");
+    return;
+  }
+  route(server, "/*", HTTP_GET, redirect);
+  route(server, "/*", HTTP_HEAD, redirect);
+  route(server, "/*", HTTP_POST, redirect);
+}
+
+}  // namespace
+
+bool startWeb(Nextion &display, Demo &screens) {
   nextion = &display;
   demo = &screens;
-  server.on("/", HTTP_GET, handlePage);
-  static const char *headers[] = {"X-FullFill", "If-None-Match"};
-  server.collectHeaders(headers, 2);
-  server.on("/status", HTTP_GET, handleStatus);
-  server.on("/logs", HTTP_GET, handleLogs);
-  server.on("/screen", HTTP_POST, handleScreen);
-  server.on("/tft", HTTP_POST, finishTft, receiveTft);
-  server.on("/firmware", HTTP_POST, finishFirmware, receiveFirmware);
-  server.begin();
-}
 
-void handleWeb() { server.handleClient(); }
+  httpd_ssl_config_t config = HTTPD_SSL_CONFIG_DEFAULT();
+  config.servercert = reinterpret_cast<const uint8_t *>(TLS_CHAIN_PEM);
+  config.servercert_len = sizeof(TLS_CHAIN_PEM);
+  config.prvtkey_pem = reinterpret_cast<const uint8_t *>(TLS_KEY_PEM);
+  config.prvtkey_len = sizeof(TLS_KEY_PEM);
+  config.httpd.stack_size = 12288;
+  config.httpd.max_open_sockets = 3;  // each TLS session holds some 40 KB of heap
+  config.httpd.lru_purge_enable = true;
+  config.httpd.max_req_hdr_len = 2048;  // browsers send long header sets
+  config.httpd.recv_wait_timeout = 10;
+  config.httpd.send_wait_timeout = 10;
+
+  httpd_handle_t server = nullptr;
+  if (httpd_ssl_start(&server, &config) != ESP_OK) return false;
+  route(server, "/", HTTP_GET, handlePage);
+  route(server, "/status", HTTP_GET, handleStatus);
+  route(server, "/logs", HTTP_GET, handleLogs);
+  route(server, "/screen", HTTP_POST, handleScreen);
+  route(server, "/tft", HTTP_POST, handleTft);
+  route(server, "/firmware", HTTP_POST, handleFirmware);
+  startRedirect();
+  return true;
+}

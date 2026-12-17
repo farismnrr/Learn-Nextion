@@ -29,8 +29,9 @@ pio device monitor
 Set `WIFI_SSID` / `WIFI_PASSWORD` in `include/secrets.h` to join your network, or leave them empty and
 connect to the access point `FullFill-S3` (password: `ADMIN_PASSWORD` in that file).
 
-Open <http://fullfill.local> (or <http://192.168.4.1> on the access point), user `admin`, password
-`ADMIN_PASSWORD`. From there:
+Open <https://fullfill.local> (or <https://192.168.4.1> on the access point), user `admin`, password
+`ADMIN_PASSWORD`. The browser warns about the certificate the first time (see [HTTPS](#https));
+continue anyway. From there:
 
 - show the demo screens,
 - upload a new `.tft` to the display,
@@ -50,13 +51,34 @@ Without a browser, from WSL:
 ./ota.sh /mnt/c/Users/<you>/Downloads/nx_test/GUI_Fullfill_V7.tft # update the display
 ```
 
+## HTTPS
+
+The console is served over HTTPS only; plain HTTP redirects to it. No public certificate authority
+may certify a `.local` name or a private address, so `certs.py` (run by every build) makes a private
+one in `certs/`:
+
+- `ca.crt` signs `server.crt`; the board sends both (the full chain). ECDSA P-256.
+- The server certificate covers `fullfill.local`, `fullfill` and `192.168.4.1`, for 825 days. A build
+  within 30 days of the end makes a new one.
+- `certs/` and `src/tls_cert.h` hold private keys and are git-ignored. A `firmware.bin` contains the
+  server key, like it contains your WiFi password: do not publish it.
+
+Nothing needs installing on the laptop or phone: the browser warns once, you continue, and the
+traffic is encrypted. The warning means the browser cannot tell your board from an impostor. To
+remove it, import `certs/ca.crt` (never `ca.key`) as a trusted authority; it can only vouch for the
+board's name and private addresses. `./ota.sh` already checks the board against it.
+
+Upgrading from a firmware without HTTPS: upload the new `firmware.bin` once through the old page at
+`http://fullfill.local`, then open `https://fullfill.local`.
+
 ## Layout
 
 | Path | What it is |
 |---|---|
 | `src/main.cpp` | setup, loop, network |
 | `src/demo.*` | demo screens, with the Teensy's names and texts |
-| `src/web.*` | console routes and over-the-air updates |
+| `src/web.*` | HTTPS server, routes and over-the-air updates |
+| `certs.py`, `lib/httputil/` | certificates; login check and redirect target |
 | `src/logger.*`, `lib/devlog/` | the device log |
 | `src/telemetry.*` | figures for "Informasi perangkat" |
 | `src/ota_health.*` | keeping or rolling back a new firmware |
@@ -65,7 +87,7 @@ Without a browser, from WSL:
 ## Tests
 
 ```bash
-pio test -e native                 # log ring buffer, on the computer
+pio test -e native                 # log ring buffer and HTTP helpers, on the computer
 cd web && npm ci && npm test       # the console in a real browser, against a stand-in board
 ```
 
@@ -82,17 +104,17 @@ cannot add that header.
 | `GET /status` | display, network, mode, uptime, reset reason, last upload, `device` figures |
 | `GET /logs?since=N` | up to 40 log lines numbered `N` or later: `{boot, next, lost, lines}` |
 | `POST /screen?name=` | `auto`, `ready`, `quota`, `fill`, `confirm`, `offline` |
-| `POST /tft?size=&baud=` | new display file |
-| `POST /firmware?size=` | new firmware; refused if larger than the OTA partition |
+| `POST /tft?baud=` | new display file; the body is the file |
+| `POST /firmware` | new firmware, the body is the file; refused if larger than the OTA partition |
 
 ## Rollback
 
-A firmware installed over the air is on probation. It is kept once the console has been up for 20
-seconds; if the board restarts before that, the bootloader starts the previous firmware again. So do
-not cut the power in the first half minute after an update.
+A firmware installed over the air is on probation. It is kept once someone has logged in to it over
+HTTPS (opening the console does that, and `./ota.sh` does it for you); if the board restarts before
+that, the bootloader starts the previous firmware again.
 
 ## When an upload is cut off
 
-The display stays in upload mode: power-cycle it, then run the upload again. `http://fullfill.local/status`
+The display stays in upload mode: power-cycle it, then run the upload again. `https://fullfill.local/status`
 shows where the last upload stopped (`lastUpload`) and why the board last started (`reset`), and the
 live log shows the same.

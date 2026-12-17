@@ -164,8 +164,7 @@ all('.upload').forEach(button=>button.onclick=()=>{
   const kind=button.dataset.kind, file=$(kind).files[0];
   if(!file||busy)return;
   if(!file.name.toLowerCase().endsWith(kind==='tft'?'.tft':'.bin'))return result('Jenis file tidak cocok.','bad');
-  const x=new XMLHttpRequest(), data=new FormData();
-  data.append('file',file);
+  const x=new XMLHttpRequest();
   lock(true);progress(0);result('Mengirim file… jangan cabut daya.');
   // Bytes sent is not bytes written, so hold at 99% until the device confirms.
   x.upload.onprogress=e=>{if(e.lengthComputable)progress(Math.min(99,Math.floor(100*e.loaded/e.total)))};
@@ -175,9 +174,11 @@ all('.upload').forEach(button=>button.onclick=()=>{
     poll();
   };
   x.onerror=()=>{lock(false);result('Koneksi putus saat upload.','bad');poll()};
-  x.open('POST',kind==='tft'?`/tft?size=${file.size}&baud=${$('baud').value}`:`/firmware?size=${file.size}`);
+  // The body is the file itself; the board takes its size from the request.
+  x.open('POST',kind==='tft'?`/tft?baud=${$('baud').value}`:'/firmware');
   x.setRequestHeader('X-FullFill','1');
-  x.send(data);
+  x.setRequestHeader('Content-Type','application/octet-stream');
+  x.send(file);
 });
 
 onbeforeunload=e=>{if(busy)e.preventDefault()};
