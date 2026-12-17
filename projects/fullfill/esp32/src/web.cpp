@@ -4,12 +4,15 @@
 #include <WebServer.h>
 
 #include "config.h"
+#include "logger.h"
+#include "telemetry.h"
 #include "web_page.h"
 
 static WebServer server(80);
 static Nextion *nextion = nullptr;
 static Demo *demo = nullptr;
 static bool uploadAllowed = false;
+static String uploadRefused;  // why this upload is not being written
 static String uploadNote;  // why the last upload was cut off, for /status
 
 // The web server gives up, without answering, after 5 s of silence: too short for a weak hotspot.
@@ -21,28 +24,18 @@ static bool authed() {
   return false;
 }
 
-static String jsonText(const String &value) {
-  String out = "\"";
-  for (size_t i = 0; i < value.length(); i++) {
-    const char c = value[i];
-    if (c == '"' || c == '\\') out += '\\';
-    if (static_cast<uint8_t>(c) >= 0x20) out += c;
-  }
-  return out + "\"";
-}
+static String jsonText(const String &value) { return devlog::jsonString(value.c_str()).c_str(); }
 
-// Why the board last started: tells a crash or a power dip apart from a normal boot.
-static const char *resetReason() {
-  switch (esp_reset_reason()) {
-    case ESP_RST_POWERON: return "power on";
-    case ESP_RST_SW: return "software";
-    case ESP_RST_PANIC: return "crash";
-    case ESP_RST_INT_WDT:
-    case ESP_RST_TASK_WDT:
-    case ESP_RST_WDT: return "watchdog";
-    case ESP_RST_BROWNOUT: return "brownout";
-    default: return "other";
-  }
+// A browser sends the saved password with requests other websites make, too. Only
+// this console (and ota.sh) can add a custom header, so a change requires it.
+static bool sameConsole() { return server.header("X-FullFill") == "1"; }
+
+static bool mayChange() {
+  if (!authed()) return false;
+  if (sameConsole()) return true;
+  logger::warn("WEB", "Permintaan %s ditolak: bukan dari console", server.uri().c_str());
+  server.send(403, "text/plain", "Ditolak: kirim dari halaman console");
+  return false;
 }
 
 static void handleStatus() {
@@ -56,41 +49,71 @@ static void handleStatus() {
   s += ",\"mode\":" + jsonText(String(demo->modeName()));
   s += ",\"uptime\":" + String(millis() / 1000);
   s += ",\"reset\":" + jsonText(resetReason());
-  s += ",\"lastUpload\":" + jsonText(uploadNote) + "}";
+  s += ",\"lastUpload\":" + jsonText(uploadNote);
+  s += ",\"device\":" + deviceJson() + "}";
   server.send(200, "application/json", s);
 }
 
-static void handleScreen() {
+// Lines numbered `since` or later, a few at a time.
+static void handleLogs() {
   if (!authed()) return;
-  if (!demo->select(server.arg("name"))) return server.send(400, "text/plain", "unknown screen");
+  constexpr int MAX_LINES = 40;
+  uint32_t since = strtoul(server.arg("since").c_str(), nullptr, 10);
+  const uint32_t first = logger::first();
+  const uint32_t lost = since > 0 && since < first ? first - since : 0;
+  if (since < first) since = first;
+
+  String lines;
+  lines.reserve(4096);
+  devlog::Entry e;
+  for (int n = 0; n < MAX_LINES && logger::next(since, e); n++) {
+    if (n) lines += ',';
+    lines += "[" + String(e.seq) + "," + String(e.ms) + ",\"" + devlog::levelName(e.level) + "\",";
+    lines += jsonText(e.source) + "," + jsonText(e.message) + "]";
+    since = e.seq + 1;
+  }
+  server.send(200, "application/json",
+              "{\"boot\":" + String(logger::bootId()) + ",\"next\":" + String(since) + ",\"lost\":" + String(lost) +
+                  ",\"lines\":[" + lines + "]}");
+}
+
+static void handleScreen() {
+  if (!mayChange()) return;
+  const String name = server.arg("name");
+  if (!demo->select(name)) return server.send(400, "text/plain", "unknown screen");
+  logger::info("DEMO", "Mode layar: %s", name.c_str());
   server.send(200, "text/plain", "ok");
 }
 
 static void receiveTft() {
   HTTPUpload &upload = server.upload();
   if (upload.status == UPLOAD_FILE_START) {
-    uploadAllowed = server.authenticate("admin", ADMIN_PASSWORD);
+    uploadAllowed = server.authenticate("admin", ADMIN_PASSWORD) && sameConsole();
     if (!uploadAllowed) return;
     server.client().setTimeout(UPLOAD_STALL_MS);
     uploadNote = "";
     const uint32_t baud = server.hasArg("baud") ? server.arg("baud").toInt() : 512000;
-    nextion->startUpload(server.arg("size").toInt(), baud);
-    Serial.printf("[tft] start %s bytes at %lu\n", server.arg("size").c_str(), static_cast<unsigned long>(baud));
+    logger::info("TFT", "Upload mulai: %ld byte, %lu baud", server.arg("size").toInt(), static_cast<unsigned long>(baud));
+    if (!nextion->startUpload(server.arg("size").toInt(), baud)) logger::error("TFT", "%s", nextion->error().c_str());
   } else if (upload.status == UPLOAD_FILE_WRITE && uploadAllowed) {
     nextion->writeUpload(upload.buf, upload.currentSize);
   } else if (upload.status == UPLOAD_FILE_ABORTED && uploadAllowed) {
     uploadNote = "layar: koneksi putus setelah " + String(upload.totalSize) + " byte";
-    Serial.println("[tft] " + uploadNote);
+    logger::error("TFT", "Upload putus setelah %u byte", static_cast<unsigned>(upload.totalSize));
     nextion->abortUpload();
+    uploadAllowed = false;
   }
 }
 
 static void finishTft() {
-  if (!authed()) return;
-  const bool ok = nextion->finishUpload();
-  Serial.printf("[tft] %s %s\n", ok ? "done" : "failed", nextion->error().c_str());
+  const bool received = uploadAllowed;
+  uploadAllowed = false;
+  if (!mayChange()) return;
+  const bool ok = received && nextion->finishUpload();
+  if (ok) logger::info("TFT", "Layar sudah diupdate");
   if (!ok) {
-    const String why = nextion->error().length() ? nextion->error() : String("no file received");
+    const String why = received && nextion->error().length() ? nextion->error() : String("no file received");
+    logger::error("TFT", "Upload gagal: %s", why.c_str());
     return server.send(500, "text/plain", "Gagal: " + why);
   }
   server.send(200, "text/plain", "Layar sudah diupdate");
@@ -100,26 +123,43 @@ static void finishTft() {
 static void receiveFirmware() {
   HTTPUpload &upload = server.upload();
   if (upload.status == UPLOAD_FILE_START) {
-    uploadAllowed = server.authenticate("admin", ADMIN_PASSWORD);
+    uploadRefused = "";
+    uploadAllowed = server.authenticate("admin", ADMIN_PASSWORD) && sameConsole();
     if (!uploadAllowed) return;
     server.client().setTimeout(UPLOAD_STALL_MS);
     uploadNote = "";
+    // The client says how big the file is, so a wrong one is turned away before writing.
+    const size_t size = strtoul(server.arg("size").c_str(), nullptr, 10);
+    if (size > otaCapacity()) {
+      uploadRefused = "file lebih besar dari partisi OTA";
+      return;
+    }
+    logger::info("OTA", "Upload firmware mulai: %u byte", static_cast<unsigned>(size));
     Update.begin(UPDATE_SIZE_UNKNOWN);
-  } else if (upload.status == UPLOAD_FILE_WRITE && uploadAllowed) {
+  } else if (upload.status == UPLOAD_FILE_WRITE && uploadAllowed && !uploadRefused.length()) {
     Update.write(upload.buf, upload.currentSize);
-  } else if (upload.status == UPLOAD_FILE_END && uploadAllowed) {
+  } else if (upload.status == UPLOAD_FILE_END && uploadAllowed && !uploadRefused.length()) {
     Update.end(true);
   } else if (upload.status == UPLOAD_FILE_ABORTED) {
     uploadNote = "firmware: koneksi putus setelah " + String(upload.totalSize) + " byte";
+    logger::error("OTA", "Upload putus setelah %u byte", static_cast<unsigned>(upload.totalSize));
     Update.abort();
+    uploadAllowed = false;
   }
 }
 
 static void finishFirmware() {
-  if (!authed()) return;
-  if (!uploadAllowed || Update.hasError() || !Update.isFinished()) {
-    return server.send(500, "text/plain", String("Gagal: ") + Update.errorString());
+  const bool received = uploadAllowed;
+  uploadAllowed = false;
+  if (!mayChange()) return;
+  if (!received || uploadRefused.length() || Update.hasError() || !Update.isFinished()) {
+    const String why = uploadRefused.length() ? uploadRefused
+                       : received             ? String(Update.errorString())
+                                              : String("no file received");
+    logger::error("OTA", "Upload gagal: %s", why.c_str());
+    return server.send(500, "text/plain", "Gagal: " + why);
   }
+  logger::info("OTA", "Firmware terpasang, restart");
   server.send(200, "text/plain", "Firmware terpasang, ESP32 restart");
   delay(500);
   ESP.restart();
@@ -131,7 +171,10 @@ void startWeb(Nextion &display, Demo &screens) {
   server.on("/", HTTP_GET, [] {
     if (authed()) server.send_P(200, "text/html", WEB_PAGE);
   });
+  static const char *headers[] = {"X-FullFill", "If-None-Match"};
+  server.collectHeaders(headers, 2);
   server.on("/status", HTTP_GET, handleStatus);
+  server.on("/logs", HTTP_GET, handleLogs);
   server.on("/screen", HTTP_POST, handleScreen);
   server.on("/tft", HTTP_POST, finishTft, receiveTft);
   server.on("/firmware", HTTP_POST, finishFirmware, receiveFirmware);

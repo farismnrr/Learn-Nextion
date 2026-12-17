@@ -11,7 +11,7 @@ secrets=${SECRETS:-$here/include/secrets.h}
 if [ $# -eq 0 ]; then
   (cd "$here" && pio run)
   file=$here/.pio/build/esp32s3/firmware.bin
-  url="http://$host/firmware"
+  url="http://$host/firmware?size=$(stat -c%s "$file")"
 else
   file=$1
   [[ $file == *.tft && -f $file ]] || { echo "not a .tft file: $file" >&2; exit 2; }
@@ -33,7 +33,7 @@ fi
 echo "uploading $name to $host"
 # The password goes through stdin so it does not show up in the process list.
 printf 'user = "admin:%s"\n' "$password" |
-  "$curl" -K - --fail-with-body --progress-bar --max-time 900 -F "file=@$file" "$url" || {
+  "$curl" -K - -H "X-FullFill: 1" --fail-with-body --progress-bar --max-time 900 -F "file=@$file" "$url" || {
   status=$?
   echo
   [[ $name == *.tft ]] && echo "Upload gagal: cabut daya layar, colok lagi, lalu ulangi perintah ini." >&2

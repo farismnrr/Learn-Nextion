@@ -198,7 +198,7 @@ async function status(){
 }
 
 all('[data-screen]').forEach(b=>b.onclick=async()=>{
-  try{await fetch('/screen?name='+b.dataset.screen,{method:'POST'})}catch(e){}
+  try{await fetch('/screen?name='+b.dataset.screen,{method:'POST',headers:{'X-FullFill':'1'}})}catch(e){}
   status();
 });
 
@@ -238,7 +238,8 @@ all('.upload').forEach(button=>button.onclick=()=>{
     status();
   };
   x.onerror=()=>{lock(false);result('Koneksi putus saat upload.','bad')};
-  x.open('POST',kind==='tft'?`/tft?size=${file.size}&baud=${$('baud').value}`:'/firmware');
+  x.open('POST',kind==='tft'?`/tft?size=${file.size}&baud=${$('baud').value}`:`/firmware?size=${file.size}`);
+  x.setRequestHeader('X-FullFill','1');
   x.send(data);
 });
 

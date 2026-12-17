@@ -7,14 +7,31 @@
 
 #include "config.h"
 #include "demo.h"
+#include "logger.h"
 #include "nextion.h"
+#include "telemetry.h"
 #include "web.h"
 
 static Nextion nextion;
 static Demo demo(nextion);
 static uint32_t lastDetect = 0;
 
+static void logDisplay() {
+  if (nextion.connected()) logger::info("NEXTION", "Serial aktif: %s, %lu baud", nextion.model().c_str(), static_cast<unsigned long>(nextion.baud()));
+  else logger::warn("NEXTION", "Layar tidak menjawab, cek kabel dan daya");
+}
+
 static void startNetwork() {
+  WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t) {
+    static bool joined = false;
+    if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
+      joined = true;
+      logger::info("WIFI", "Terhubung ke %s, IP %s", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
+    } else if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED && joined) {
+      joined = false;  // the retries that follow are not news
+      logger::warn("WIFI", "Koneksi Wi-Fi terputus");
+    }
+  });
   if (strlen(WIFI_SSID) > 0) {
     WiFi.mode(WIFI_STA);
     WiFi.setSleep(false);  // modem sleep adds hundreds of ms of lag and stalls uploads
@@ -28,6 +45,7 @@ static void startNetwork() {
   if (!online()) {
     WiFi.mode(WIFI_AP_STA);
     WiFi.softAP("FullFill-S3", ADMIN_PASSWORD);
+    logger::warn("WIFI", "Mode hotspot FullFill-S3, IP %s", WiFi.softAPIP().toString().c_str());
   }
   MDNS.begin("fullfill");
   configTzTime("WIB-7", "pool.ntp.org");
@@ -38,7 +56,10 @@ void setup() {
   Serial.setTxTimeoutMs(0);  // never block when no computer is listening
   nextion.begin(NEXTION_RX_PIN, NEXTION_TX_PIN);
   delay(1000);
+  logger::info("SYSTEM", "ESP32 boot %s (%s)", FW_VERSION, resetReason());
+  beginTelemetry();
   nextion.detect();
+  logDisplay();
   demo.show(Screen::Ready);
   startNetwork();
   startWeb(nextion, demo);
@@ -58,15 +79,18 @@ void loop() {
   const int button = nextion.pollButton();
   if (button == 2) {  // the display reloaded its ready page in the other theme
     demo.themeReloaded();
+    logger::info("NEXTION", "Tema layar diganti");
   } else if (button >= 0) {
-    Serial.println(button ? "[button] Ya" : "[button] Tidak");
+    logger::info("NEXTION", "Tombol %s ditekan", button ? "Ya" : "Tidak");
     demo.pressed(button == 1);
   }
 
   if (!nextion.connected() && millis() - lastDetect > 5000) {
+    static bool reportedMissing = false;
     if (nextion.detect()) demo.redraw();
     lastDetect = millis();
-    Serial.println(nextion.connected() ? "[nextion] " + nextion.model() : String("[nextion] not found"));
+    if (nextion.connected() || !reportedMissing) logDisplay();  // say "missing" once
+    reportedMissing = !nextion.connected();
   }
 
   static uint32_t lastReport = 0;
