@@ -1,0 +1,208 @@
+#include "nextion.h"
+
+void Nextion::begin(int rxPin, int txPin) {
+  port_.setRxBufferSize(1024);
+  port_.begin(baud_, SERIAL_8N1, rxPin, txPin);
+  terminate();  // flush whatever the ESP32 boot ROM printed on this line
+}
+
+void Nextion::setBaud(uint32_t baud) {
+  port_.flush();
+  port_.updateBaudRate(baud);
+  baud_ = baud;
+}
+
+void Nextion::terminate() {
+  const uint8_t end[3] = {0xFF, 0xFF, 0xFF};
+  port_.write(end, 3);
+}
+
+void Nextion::drain() {
+  while (port_.available()) port_.read();
+}
+
+bool Nextion::detect() {
+  static const uint32_t rates[] = {9600, 115200, 512000, 921600, 57600, 38400, 19200, 230400, 256000};
+  model_ = "";
+  for (uint32_t rate : rates) {
+    setBaud(rate);
+    terminate();
+    port_.print("DRAKJHSUYDGBNCJHGJKSHBDN");
+    terminate();
+    port_.print("connect");
+    terminate();
+    port_.flush();
+
+    String reply;
+    const uint32_t start = millis();
+    while (millis() - start < 350) {
+      while (port_.available()) reply += static_cast<char>(port_.read());
+      const int at = reply.indexOf("comok");
+      if (at >= 0 && reply.indexOf("\xff\xff\xff", at) >= 0) {
+        // comok <touch>,<reserved>,<model>,...
+        int first = reply.indexOf(',', at);
+        int second = reply.indexOf(',', first + 1);
+        int third = reply.indexOf(',', second + 1);
+        model_ = third > second ? reply.substring(second + 1, third) : String("unknown");
+        readTheme();
+        return true;
+      }
+      delay(1);
+    }
+  }
+  setBaud(9600);
+  return false;
+}
+
+// The HMI keeps the light/dark choice in its variable `light`. Older HMIs have none: dark.
+void Nextion::readTheme() {
+  delay(20);
+  drain();
+  port_.print("get light");
+  terminate();
+  port_.flush();
+  String reply;
+  const uint32_t start = millis();
+  while (millis() - start < 200) {
+    while (port_.available()) reply += static_cast<char>(port_.read());
+    const int at = reply.indexOf('q');  // 0x71: numeric reply, 4 bytes little-endian
+    if (at >= 0 && reply.length() >= static_cast<unsigned>(at) + 8) {
+      light_ = reply[at + 1] == 1;
+      return;
+    }
+    delay(1);
+  }
+  light_ = false;
+}
+
+void Nextion::cmd(const String &command) {
+  if (uploading_) return;
+  port_.print(command);
+  terminate();
+}
+
+void Nextion::text(const char *object, const String &value) {
+  cmd(String(object) + ".txt=\"" + value + "\"");
+}
+
+void Nextion::num(const char *attribute, long value) {
+  cmd(String(attribute) + "=" + value);
+}
+
+int Nextion::pollButton() {
+  // The HMI buttons send '0' or '1' followed by LF. Anything else is a display return code.
+  while (port_.available()) {
+    const char c = static_cast<char>(port_.read());
+    if (c == '\n') {
+      if (line_.endsWith("L") || line_.endsWith("D")) {
+        light_ = line_.endsWith("L");
+        line_ = "";
+        return 2;
+      }
+      const int result = line_.endsWith("0") ? 0 : line_.endsWith("1") ? 1 : -1;
+      line_ = "";
+      if (result >= 0) return result;
+    } else {
+      line_ += c;
+      if (line_.length() > 64) line_ = "";
+    }
+  }
+  return -1;
+}
+
+int Nextion::waitByte(uint32_t timeoutMs) {
+  const uint32_t start = millis();
+  while (millis() - start < timeoutMs) {
+    if (port_.available()) return port_.read();
+    delay(1);
+  }
+  return -1;
+}
+
+bool Nextion::fail(const String &message) {
+  if (error_.length() == 0) error_ = message;
+  uploading_ = false;
+  model_ = "";  // baud is unknown now; loop() detects the display again
+  return false;
+}
+
+bool Nextion::startUpload(size_t size, uint32_t uploadBaud) {
+  error_ = "";
+  uploading_ = false;
+  if (size == 0) return fail("empty file");
+  if (!detect()) return fail("display not responding, check wiring and power");
+
+  drain();
+  port_.printf("whmi-wris %u,%lu,1", static_cast<unsigned>(size), static_cast<unsigned long>(uploadBaud));
+  terminate();
+  port_.flush();
+  delay(50);
+  setBaud(uploadBaud);
+
+  int b;
+  do {
+    b = waitByte(5000);
+  } while (b >= 0 && b != 0x05);
+  if (b != 0x05) {
+    setBaud(9600);
+    return fail("no ACK for upload start, try baud 115200 (power-cycle the display first)");
+  }
+
+  total_ = size;
+  position_ = fill_ = skipUntil_ = 0;
+  uploading_ = true;
+  return true;
+}
+
+bool Nextion::sendChunk() {
+  port_.write(chunk_, fill_);
+  port_.flush();
+  fill_ = 0;
+
+  int b;
+  do {
+    b = waitByte(5000);
+  } while (b >= 0 && b != 0x05 && b != 0x08);
+  if (b < 0) return fail("display stopped answering at byte " + String(position_) + ", power-cycle it and retry");
+
+  if (b == 0x08) {  // the display already has the data up to this offset
+    uint32_t offset = 0;
+    for (int i = 0; i < 4; i++) {
+      const int part = waitByte(1000);
+      if (part < 0) return fail("incomplete skip offset from display");
+      offset |= static_cast<uint32_t>(part) << (8 * i);
+    }
+    if (offset > position_) skipUntil_ = offset;
+  }
+  return true;
+}
+
+bool Nextion::writeUpload(const uint8_t *data, size_t length) {
+  if (!uploading_) return false;
+  while (length > 0 && position_ < total_) {
+    if (position_ < skipUntil_) {
+      const size_t n = min(length, skipUntil_ - position_);
+      position_ += n;
+      data += n;
+      length -= n;
+      continue;
+    }
+    const size_t n = min(min(length, CHUNK - fill_), total_ - position_);
+    memcpy(chunk_ + fill_, data, n);
+    fill_ += n;
+    position_ += n;
+    data += n;
+    length -= n;
+    if ((fill_ == CHUNK || position_ == total_) && !sendChunk()) return false;
+  }
+  return true;
+}
+
+bool Nextion::finishUpload() {
+  if (!uploading_) return false;
+  if (position_ < total_) return fail("file ended early, power-cycle the display and retry");
+  uploading_ = false;
+  delay(3000);  // the display reboots into the new firmware
+  detect();
+  return true;
+}

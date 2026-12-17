@@ -1,0 +1,13 @@
+# environments and caches
+.venv/
+*.egg-info/
+.pytest_cache/
+__pycache__/
+.pio/
+
+# local settings and device backups (they hold passwords)
+secrets.h
+backup/
+
+# generated HMI files and previews: rebuild them with the scripts
+out/

@@ -1,0 +1,46 @@
+// Minimal Nextion driver: commands, button events and TFT upload (protocol v1.2).
+#pragma once
+#include <Arduino.h>
+
+class Nextion {
+public:
+  void begin(int rxPin, int txPin);
+  bool detect();  // finds the display's baud rate and model
+  bool connected() const { return model_.length() > 0; }
+  const String &model() const { return model_; }
+  uint32_t baud() const { return baud_; }
+
+  void cmd(const String &command);
+  void text(const char *object, const String &value);
+  void num(const char *attribute, long value);
+  int pollButton();  // 0 = Tidak, 1 = Ya, 2 = theme switched, -1 = nothing
+  // Picture ID for the theme the display is in: light twins sit 45 IDs up.
+  int art(int darkId) const { return light_ ? darkId + 45 : darkId; }
+
+  // TFT upload, fed with the file in order, in pieces of any size.
+  bool startUpload(size_t size, uint32_t uploadBaud);
+  bool writeUpload(const uint8_t *data, size_t length);
+  bool finishUpload();
+  void abortUpload() { fail("upload interrupted, power-cycle the display and retry"); }
+  const String &error() const { return error_; }
+
+private:
+  static constexpr size_t CHUNK = 4096;
+
+  void setBaud(uint32_t baud);
+  void terminate();
+  void drain();
+  void readTheme();
+  int waitByte(uint32_t timeoutMs);
+  bool sendChunk();
+  bool fail(const String &message);
+
+  HardwareSerial port_{1};
+  uint32_t baud_ = 9600;
+  String model_, error_, line_;
+
+  uint8_t chunk_[CHUNK];
+  size_t total_ = 0, position_ = 0, fill_ = 0, skipUntil_ = 0;
+  bool uploading_ = false;
+  bool light_ = false;
+};
