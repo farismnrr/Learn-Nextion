@@ -174,9 +174,8 @@ esp_err_t handleTft(httpd_req_t *req) {
     return ESP_FAIL;
   }
   if (!nextion->finishUpload()) {
-    const String why = nextion->error().length() ? nextion->error() : String("no file received");
-    logger::error("TFT", "Upload gagal: %s", why.c_str());
-    return text(req, "500 Internal Server Error", "Gagal: " + why);
+    logger::error("TFT", "Upload gagal: %s", nextion->error().c_str());
+    return text(req, "500 Internal Server Error", "Gagal: " + nextion->error());
   }
   logger::info("TFT", "Layar sudah diupdate");
   text(req, "200 OK", "Layar sudah diupdate");

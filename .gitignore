@@ -7,6 +7,8 @@ __pycache__/
 
 # local settings and device backups (they hold passwords)
 secrets.h
+# the tests use made-up values, committed on purpose
+!projects/fullfill/esp32/test/fakes/secrets.h
 backup/
 
 # generated HMI files and previews: rebuild them with the scripts
@@ -19,3 +21,8 @@ node_modules/
 # TLS keys and certificates (certs.py makes them)
 projects/fullfill/esp32/certs/
 projects/fullfill/esp32/src/tls_cert.h
+
+# coverage output
+.coverage*
+!.coveragerc
+projects/fullfill/esp32/web/coverage/

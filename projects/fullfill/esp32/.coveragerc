@@ -1,0 +1,25 @@
+# Coverage of the build scripts, measured by ./coverage.sh py
+[run]
+branch = True
+# one data file per run, so `combine` can map the scratch copies back below
+parallel = True
+include =
+    */certs.py
+    */version.py
+    */web/build.py
+# other packages have a version.py too
+omit =
+    */.venv/*
+    /usr/*
+    */site-packages/*
+    */lib/python*
+
+# The tests run each script as if it sat in a scratch project.
+[paths]
+project =
+    ./
+    */scratch-project/
+
+[report]
+show_missing = True
+fail_under = 100

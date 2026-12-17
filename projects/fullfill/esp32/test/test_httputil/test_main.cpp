@@ -21,6 +21,7 @@ void test_only_the_right_credentials_pass() {
 void test_plain_http_goes_to_the_same_place_over_https() {
   TEST_ASSERT_EQUAL_STRING("https://fullfill.local/status", httpsLocation("fullfill.local", "10.0.0.2", "/status").c_str());
   TEST_ASSERT_EQUAL_STRING("https://192.168.4.1/", httpsLocation("192.168.4.1:80", "10.0.0.2", "/").c_str());
+  TEST_ASSERT_EQUAL_STRING("https://my-board.lan/", httpsLocation("my-board.lan", "10.0.0.2", "*").c_str());
 }
 
 void test_an_odd_host_header_is_not_echoed() {

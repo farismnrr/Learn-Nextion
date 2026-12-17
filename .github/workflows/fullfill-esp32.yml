@@ -26,9 +26,9 @@ jobs:
         with:
           path: ~/.platformio
           key: platformio-${{ runner.os }}-${{ hashFiles('projects/fullfill/esp32/platformio.ini') }}
-      - run: pip install platformio==6.2.0
-      - name: Unit tests
-        run: pio test -e native
+      - run: pip install platformio==6.2.0 -r requirements-dev.txt
+      - name: Firmware and script tests, with their coverage gates
+        run: ./coverage.sh cpp py
       - name: Build (with the example credentials)
         run: cp include/secrets.example.h include/secrets.h && pio run
 
@@ -46,4 +46,4 @@ jobs:
           cache-dependency-path: projects/fullfill/esp32/web/package-lock.json
       - run: npm ci
       - run: npx playwright install --with-deps chromium
-      - run: npm test
+      - run: npm test  # fails if any line or function of the page never ran

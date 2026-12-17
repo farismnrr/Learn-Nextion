@@ -63,6 +63,15 @@ void test_long_text_is_cut_between_characters() {
   TEST_ASSERT_EQUAL_STRING("A-VERY-", e.source);
 }
 
+void test_text_that_is_not_utf8_is_still_bounded() {
+  Ring ring;
+  add(ring, std::string(200, '\x80').c_str());  // continuation bytes only: nowhere to cut
+  Entry e;
+  ring.next(1, e);
+  TEST_ASSERT_EQUAL_UINT32(0, strlen(e.message));
+  TEST_ASSERT_EQUAL_STRING("INFO", devlog::levelName(e.level));
+}
+
 void test_json_strings_are_escaped() {
   TEST_ASSERT_EQUAL_STRING("\"a\\\"b\\\\c\"", devlog::jsonString("a\"b\\c").c_str());
   TEST_ASSERT_EQUAL_STRING("\"ab\"", devlog::jsonString("a\n\x01" "b").c_str());
@@ -75,6 +84,7 @@ int main() {
   RUN_TEST(test_lines_are_numbered_and_read_from_a_cursor);
   RUN_TEST(test_the_oldest_lines_are_overwritten);
   RUN_TEST(test_long_text_is_cut_between_characters);
+  RUN_TEST(test_text_that_is_not_utf8_is_still_bounded);
   RUN_TEST(test_json_strings_are_escaped);
   return UNITY_END();
 }

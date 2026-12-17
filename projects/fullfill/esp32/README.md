@@ -83,15 +83,35 @@ Upgrading from a firmware without HTTPS: upload the new `firmware.bin` once thro
 | `src/telemetry.*` | figures for "Informasi perangkat" |
 | `src/ota_health.*` | keeping or rolling back a new firmware |
 | `web/src/` | the console page; `web/build.py` gzips it into `src/web_page.h` before each build |
+| `test/`, `web/test/` | tests; `test/fakes/` stands in for the hardware |
 
 ## Tests
 
+No board needed. Once:
+
 ```bash
-pio test -e native                 # log ring buffer and HTTP helpers, on the computer
-cd web && npm ci && npm test       # the console in a real browser, against a stand-in board
+uv venv .venv && uv pip install --python .venv/bin/python -r requirements-dev.txt
+(cd web && npm ci && npx playwright install chromium)
 ```
 
-Both run on GitHub Actions for every push (`.github/workflows/fullfill-esp32.yml`).
+Then:
+
+```bash
+./coverage.sh            # everything, with the coverage gates
+./coverage.sh cpp        # or one part: cpp, py, web
+pio test -e native       # firmware tests without measuring
+```
+
+| Part | What runs | Fails below |
+|---|---|---|
+| `cpp` | all of `src/` and `lib/` against stand-ins for the hardware (`test/fakes/`) | 100% lines and functions, 97% branches |
+| `web` | the console in a real browser, against a stand-in board | 100% lines and functions, 98% branches |
+| `py` | `certs.py`, `web/build.py`, `version.py`, and `ota.sh` with a stand-in `curl` | 100% lines and branches (`ota.sh` is tested, not measured) |
+
+The stand-ins behave the way we expect the chip, its libraries and the display to behave. Passing
+tests show the firmware's logic is right under that assumption, not that it works on the board.
+
+GitHub Actions runs the same gates on every push (`.github/workflows/fullfill-esp32.yml`).
 
 ## API
 
