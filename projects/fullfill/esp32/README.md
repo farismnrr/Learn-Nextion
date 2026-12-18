@@ -90,6 +90,9 @@ server's `DEVICE_KEYS`) in `include/secrets.h` (see `secrets.example.h`). Then *
 - cancelling an unpaid order cancels it on the server; cancelling a **paid** one cannot, it is logged as needing a refund;
 - TLS is checked against the core's Mozilla bundle and needs the clock, so nothing is sent before NTP answers.
 
+For sandbox tests `#define QR_AS_URL 1` makes the QR hold the address of Midtrans' QR picture (`qr_url`), so scanning it with
+a phone's camera gives a link for the simulator. No wallet can pay such a code: keep it 0 outside the sandbox.
+
 With either left empty the transaction stays the simulation that "pays" by itself after 6 s.
 
 The Nextion has no QR component, so the firmware draws the modules as `fill` rectangles over the white tile of the payment

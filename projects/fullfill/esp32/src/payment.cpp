@@ -73,6 +73,8 @@ bool startPayment(txsim::Machine &machine) {
     logger::error("PAY", "BACKEND_URL harus https://, transaksi tetap disimulasikan");
     return false;
   }
+  client.urlAsCode(QR_AS_URL);
+  if (QR_AS_URL) logger::warn("PAY", "QR_AS_URL aktif: QR berisi alamat gambar, hanya untuk simulasi sandbox");
   machine.attach(&client);
   xTaskCreate(networkTask, "pay", 12288, nullptr, 1, nullptr);
   logger::info("PAY", "Pembayaran asli aktif: %s", BACKEND_URL);

@@ -155,6 +155,33 @@ void test_the_picture_address_is_kept_only_when_it_is_a_sane_https_address() {
   TEST_ASSERT_EQUAL_STRING("", c.qrUrl().c_str());
 }
 
+void test_for_the_sandbox_the_code_can_hold_the_picture_address() {
+  qr::Code want, got;
+  TEST_ASSERT_TRUE(qr::encode("https://sandbox.example/qr/ff-1.png", 35, want));
+  FakeHttp h;
+  Client c(h, clockNow, logTo);
+  c.urlAsCode(true);
+  waiting(c, h);
+  TEST_ASSERT_TRUE(c.qr(got));
+  TEST_ASSERT_EQUAL(want.size(), got.size());
+  for (int y = 0; y < want.size(); y++)
+    for (int x = 0; x < want.size(); x++) TEST_ASSERT_EQUAL(want.dark(x, y), got.dark(x, y));
+  TEST_ASSERT_EQUAL_STRING("https://sandbox.example/qr/ff-1.png", c.qrUrl().c_str());
+
+  // without an address in the answer the QRIS text is drawn all the same
+  FakeHttp bare;
+  std::string body = created();
+  body.erase(body.find(",\"qr_url\""), body.find(",\"expires_in\"") - body.find(",\"qr_url\""));
+  bare.answers.push_back({201, body});
+  Client d(bare, clockNow, logTo);
+  d.urlAsCode(true);
+  d.begin();
+  run(d, 200);
+  TEST_ASSERT_TRUE(d.qr(got));
+  TEST_ASSERT_TRUE(qr::encode(QR, strlen(QR), want));
+  TEST_ASSERT_EQUAL(want.size(), got.size());
+}
+
 void test_each_order_gets_its_own_serial_so_the_screen_redraws() {
   FakeHttp h;
   Client c(h, clockNow, logTo);
@@ -542,6 +569,7 @@ int main() {
   RUN_TEST(test_json_that_is_missing_or_odd_is_refused);
   RUN_TEST(test_a_new_order_gives_a_qr_to_draw);
   RUN_TEST(test_the_picture_address_is_kept_only_when_it_is_a_sane_https_address);
+  RUN_TEST(test_for_the_sandbox_the_code_can_hold_the_picture_address);
   RUN_TEST(test_each_order_gets_its_own_serial_so_the_screen_redraws);
   RUN_TEST(test_a_server_that_does_not_answer_is_tried_again_then_given_up_on);
   RUN_TEST(test_server_errors_are_retried_but_a_clear_no_is_not);

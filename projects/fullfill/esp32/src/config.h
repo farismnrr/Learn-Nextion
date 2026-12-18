@@ -13,6 +13,9 @@
 #ifndef BACKEND_URL
 #define BACKEND_URL ""
 #endif
+#ifndef QR_AS_URL
+#define QR_AS_URL 0  // 1: sandbox testing, the QR holds the address of Midtrans' picture (no wallet can pay it)
+#endif
 #ifndef DEVICE_KEY
 #define DEVICE_KEY ""
 #endif

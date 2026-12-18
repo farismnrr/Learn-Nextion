@@ -212,7 +212,10 @@ void Client::create(uint32_t generation, uint32_t now) {
     return;
   }
 
-  if (!qr::encode(qrText.c_str(), qrText.size(), scratch_)) {
+  const bool addressKept = jsonField(r.body, "qr_url", url) && url.size() <= MAX_URL && url.compare(0, 8, "https://") == 0;
+  if (!addressKept) url.clear();
+  const std::string &drawn = urlAsCode_ && addressKept ? url : qrText;
+  if (!qr::encode(drawn.c_str(), drawn.size(), scratch_)) {
     note(2, "QR dari server tidak dapat digambar: " + std::to_string(qrText.size()) + " karakter");
     cancelOrder(id, "QR tidak dapat digambar");
     return giveUp(generation, "QR pembayaran tidak valid");
@@ -226,7 +229,7 @@ void Client::create(uint32_t generation, uint32_t now) {
       amount_ = atoi(amount.c_str());
       expiresAt_ = now + static_cast<uint32_t>(atoi(left.c_str())) * 1000;
       code_ = scratch_;
-      url_ = jsonField(r.body, "qr_url", url) && url.size() <= MAX_URL && url.compare(0, 8, "https://") == 0 ? url : std::string();
+      url_ = url;
       if (++serialCounter_ == 0) ++serialCounter_;
       serial_ = serialCounter_;
       phase_ = Phase::Waiting;

@@ -40,6 +40,10 @@ public:
   using Clock = uint32_t (*)();                           // milliseconds since boot
   Client(Http &http, Clock clock, Log log) : http_(http), clock_(clock), log_(log) {}
 
+  // Sandbox testing only: draw the address of Midtrans' picture as the QR instead of the QRIS text, so a
+  // phone's camera reads a link for the simulator. No wallet can pay such a code.
+  void urlAsCode(bool on) { urlAsCode_ = on; }
+
   // txsim::Payer: called by the main loop, never wait.
   void begin() override;
   Phase phase() override;
@@ -76,6 +80,7 @@ private:
   Claim claim_ = Claim::None;
   uint32_t generation_ = 0;  // changes when an order is started or dropped: an answer for an old one is ignored
   bool wantCreate_ = false, wantCancel_ = false, wantClaim_ = false, claiming_ = false;
+  bool urlAsCode_ = false;
   int attempts_ = 0, misses_ = 0, cancelTries_ = 0;
   uint32_t nextAt_ = 0, expiresAt_ = 0, cancelAt_ = 0;
   std::string id_, orphan_;
