@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Run on the server as root: install or update the backend from its GitHub release.
+# It is itself an asset of every release, so the first time you only need to download this file.
 #
 #   sudo ./update.sh            the newest backend release
-#   sudo ./update.sh 0.1.0      a specific version
+#   sudo ./update.sh 0.1.1      a specific version
 #
 # First time: create /etc/fullfill-backend.env (copy env.example, chmod 600) and install
 # fullfill-backend.service; this script then does the rest.
@@ -21,17 +22,16 @@ if [[ -z $version ]]; then
 fi
 [[ -n $version ]] || { echo "no backend release found" >&2; exit 1; }
 
-name="fullfill-backend_${version}_linux_${arch}"
+bin="fullfill-backend_linux_$arch"
 base="https://github.com/$repo/releases/download/backend-v$version"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-echo "==> downloading $name"
-curl -fsSL -o "$tmp/$name.tar.gz" "$base/$name.tar.gz"
+echo "==> downloading $bin $version"
+curl -fsSL -o "$tmp/$bin" "$base/$bin"
 curl -fsSL -o "$tmp/checksums.txt" "$base/checksums.txt"
-(cd "$tmp" && grep " ./$name.tar.gz\$" checksums.txt | sha256sum -c -)
+(cd "$tmp" && grep " $bin\$" checksums.txt | sha256sum -c -)
 
-tar -C "$tmp" -xzf "$tmp/$name.tar.gz"
 install -d /opt/fullfill-backend
-install -m 755 "$tmp/$name/fullfill-backend" /opt/fullfill-backend/fullfill-backend.new
+install -m 755 "$tmp/$bin" /opt/fullfill-backend/fullfill-backend.new
 mv /opt/fullfill-backend/fullfill-backend.new /opt/fullfill-backend/fullfill-backend
 systemctl daemon-reload
 systemctl restart fullfill-backend

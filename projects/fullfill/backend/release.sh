@@ -40,17 +40,15 @@ go test -race ./...
 echo "==> build $tag ($commit)"
 rm -rf dist && mkdir dist
 for arch in amd64 arm64; do
-  name="fullfill-backend_${version}_linux_${arch}"
-  stage="dist/$name"
-  mkdir -p "$stage"
   CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath \
-    -ldflags "-s -w -X main.version=$version -X main.commit=$commit" -o "$stage/fullfill-backend" .
-  cp .env.example "$stage/env.example"
-  cp deploy/fullfill-backend.service deploy/Caddyfile deploy/update.sh "$stage/"
-  tar -C dist -czf "dist/$name.tar.gz" "$name"
-  rm -rf "$stage"
+    -ldflags "-s -w -X main.version=$version -X main.commit=$commit" \
+    -o "dist/fullfill-backend_linux_$arch" .
 done
-(cd dist && sha256sum ./*.tar.gz > checksums.txt)
+# The binaries are the release itself: download one and run it. The deploy files sit beside them.
+cp .env.example dist/env.example
+cp deploy/fullfill-backend.service deploy/Caddyfile deploy/update.sh dist/
+chmod +x dist/update.sh
+(cd dist && sha256sum fullfill-backend_linux_* update.sh > checksums.txt)
 ls -lh dist
 
 if (( dry )); then
@@ -59,8 +57,8 @@ if (( dry )); then
 fi
 
 echo "==> publish $tag"
-gh release create "$tag" dist/*.tar.gz dist/checksums.txt \
+gh release create "$tag" dist/* \
   --repo "$repo" --target "$(git rev-parse HEAD)" \
   --title "FullFill backend $version" \
-  --notes "Build of commit $commit. Install or update on the server with the bundled update.sh (see projects/fullfill/backend/README.md)."
+  --notes "Build of commit $commit. Binaries for linux amd64 and arm64, ready to run. On the server: download update.sh from this release and run it (see projects/fullfill/backend/README.md)."
 echo "Done: https://github.com/$repo/releases/tag/$tag"

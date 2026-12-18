@@ -94,13 +94,16 @@ Settings → Configuration → **Payment Notification URL**:
 release `backend-v<VERSION>` (bump `VERSION` first; the commit must be pushed). `./release.sh --dry-run`
 builds without publishing.
 
-On the server (once): put the settings in `/etc/fullfill-backend.env` (`chmod 600`, without
-`REQUIRE_HTTPS=false`), install `deploy/fullfill-backend.service` and add `deploy/Caddyfile` to Caddy. Then, to
-install or update:
+The release holds plain binaries (`fullfill-backend_linux_amd64`, `…_arm64`), `checksums.txt`, and the
+deploy files (`update.sh`, `fullfill-backend.service`, `Caddyfile`, `env.example`). Nothing to unpack.
+
+On the server, once: put the settings in `/etc/fullfill-backend.env` (copy `env.example`, `chmod 600`, without
+`REQUIRE_HTTPS=false`), install `fullfill-backend.service` into `/etc/systemd/system/` and add the `Caddyfile`
+block to Caddy. Then install, and later update, with:
 
 ```bash
-sudo ./update.sh          # newest release; or: sudo ./update.sh 0.1.0
+cd ~ && curl -fsSLO https://github.com/farismnrr/Learn-Nextion/releases/download/backend-v0.1.1/update.sh && chmod +x update.sh && sudo ./update.sh
 ```
 
-(`update.sh` is inside every release archive; it downloads, checks the SHA-256, swaps the binary and
-restarts the service.)
+`update.sh` finds the newest backend release (or take a version: `sudo ./update.sh 0.1.1`), downloads the
+binary for the server's CPU, checks its SHA-256, swaps it in and restarts the service.
