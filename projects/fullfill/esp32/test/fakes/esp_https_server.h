@@ -143,6 +143,12 @@ inline esp_err_t httpd_resp_send(httpd_req_t *req, const char *body, int length)
   return ESP_OK;
 }
 
+inline esp_err_t httpd_resp_send_chunk(httpd_req_t *req, const char *body, ssize_t length) {
+  if (body && length > 0) req->x->response.append(body, length);
+  req->x->answered = true;
+  return ESP_OK;
+}
+
 namespace fake {
 // Sends one request to a server. `target` may carry a query. `length` is the
 // Content-Length; -1 takes it from the body.

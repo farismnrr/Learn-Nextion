@@ -1,6 +1,6 @@
 # FullFill V7 on ESP32-S3
 
-Drives the Nextion with demo screens (no sensors yet) and updates the display and the board over WiFi.
+Drives the Nextion with a simulated transaction (no sensors yet) and updates the display and the board over WiFi.
 
 ## Wiring
 
@@ -36,15 +36,17 @@ continue anyway. The console has two pages (tabs in the header):
 - **Pengisian air**: the water-fill flow in 13 states, with a scene for each. It is a **simulation**
   until the sensors are wired: `lib/txsim/` plays the flow (payment, tumbler, weighing, pouring with the
   pump slowing down, pause, expiry, fault) from the time and from the buttons, and logs each step. Pick
-  a channel and a target, press "Mulai transaksi", or try "Pembayaran kedaluwarsa" and "Gangguan
-  dispenser". The Nextion display is not driven by it. The page also lists the last device log lines,
-  with "Unduh log" for what the page holds (the board keeps the last 128 lines in RAM; they are lost on
-  restart).
+  a channel (the lit one, and the tumbler in its slot, follow it), press "Mulai", or try "Pembayaran
+  kedaluwarsa" and "Gangguan dispenser". One size of tumbler only: 500 ml, 350 g empty, Rp 2.000.
+  **The Nextion shows the same thing**: `src/view.*` draws the V7 screens from the simulation's
+  snapshot, and the small screen of the dispenser in the page is drawn with the same texts (QR
+  included). The page also lists the last device log lines, with "Unduh log" for what the page holds (the
+  board keeps the last 128 lines in RAM; they are lost on restart).
 - **Informasi perangkat**: free heap, app flash, filesystem, physical flash, chip, Wi-Fi signal, uptime
   and the display's model, baud rate and resolution, read from the board; and the uploads of a new
   `.tft` (to the display) and a new ESP32 firmware (`.pio/build/esp32s3/firmware.bin`).
 
-The old demo-screen buttons are gone from the page; `POST /screen` still works.
+`POST /screen` and the demo screens are gone: the display follows the simulation.
 
 The data partition of the default table (1.5 MiB) carries a LittleFS. It is formatted on first boot
 only if it is empty.
@@ -81,7 +83,7 @@ Upgrading from a firmware without HTTPS: upload the new `firmware.bin` once thro
 | Path | What it is |
 |---|---|
 | `src/main.cpp` | setup, loop, network |
-| `src/demo.*` | demo screens, with the Teensy's names and texts |
+| `src/view.*` | the V7 screens, one per simulated state, with the Teensy's texts |
 | `src/web.*` | HTTPS server, routes and over-the-air updates |
 | `certs.py`, `lib/httputil/` | certificates; login check and redirect target |
 | `src/logger.*`, `lib/devlog/` | the device log |
@@ -111,7 +113,7 @@ pio test -e native       # firmware tests without measuring
 
 | Part | What runs | Fails below |
 |---|---|---|
-| `cpp` | all of `src/` and `lib/` against stand-ins for the hardware (`test/fakes/`) | 100% lines and functions, 97% branches |
+| `cpp` | all of `src/` and `lib/` against stand-ins for the hardware (`test/fakes/`) | 100% lines and functions, 95% branches |
 | `web` | the console in a real browser, against a stand-in board | 100% lines and functions, 98% branches |
 | `py` | `certs.py`, `web/build.py`, `version.py`, and `ota.sh` with a stand-in `curl`; the scenes match `character.py` | 100% lines and branches (`ota.sh` is tested, not measured) |
 
@@ -128,11 +130,10 @@ cannot add that header.
 
 | Route | |
 |---|---|
-| `GET /status` | display, network, mode, uptime, reset reason, last upload, `device` figures |
-| `GET /tx` | the simulated transaction: state, step, readings, what the footer buttons do |
+| `GET /status` | display, network, uptime, reset reason, last upload, `device` figures |
+| `GET /tx` | the simulated transaction: state, the display's texts (`label`, `head`, `detail`, `body`, `body2`, `value`), step, readings, what the footer buttons do |
 | `GET /logs?since=N` | up to 40 log lines numbered `N` or later: `{boot, next, lost, lines}` |
-| `POST /tx?cmd=` | `start`, `cancel`, `pause`, `resume`, `end`, `expire`, `fault`; or `?channel=panas\|normal\|dingin`, `?target=300\|500\|750` (idle only). 409 when not allowed now |
-| `POST /screen?name=` | `auto`, `ready`, `quota`, `fill`, `confirm`, `offline` |
+| `POST /tx?cmd=` | `start`, `cancel`, `pause`, `resume`, `end`, `expire`, `fault`; or `?channel=panas\|normal\|dingin` (idle only). 409 when not allowed now |
 | `POST /tft?baud=` | new display file; the body is the file |
 | `POST /firmware` | new firmware, the body is the file; refused if larger than the OTA partition |
 
@@ -147,3 +148,15 @@ that, the bootloader starts the previous firmware again.
 The display stays in upload mode: power-cycle it, then run the upload again. `https://fullfill.local/status`
 shows where the last upload stopped (`lastUpload`) and why the board last started (`reset`), and the
 live log shows the same.
+
+## Memory
+
+The board has about 320 KB of heap, shared with the TLS sessions, so the request path builds no
+`String`s that grow: `/status`, `/logs` and `/tx` write into small stack buffers (`/logs` sends one line
+per chunk), the Nextion texts are printed piece by piece, and header/query values are copied into fixed
+arrays. Everything is bounded: a value that does not fit is cut, never written past its buffer.
+The native tests also run clean under AddressSanitizer and UBSan:
+
+```bash
+PLATFORMIO_BUILD_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=undefined -g" pio test -e native
+```

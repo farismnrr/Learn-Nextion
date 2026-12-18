@@ -11,6 +11,13 @@
 
 extern "C" bool verifyRollbackLater();
 
+// The device object as text, from the buffer-based function the firmware uses.
+static std::string deviceJson() {
+  char out[512];
+  TEST_ASSERT_TRUE(::deviceJson(out, sizeof(out)));
+  return out;
+}
+
 void setUp() {
   LittleFS = LittleFsClass();
   WiFi.connected = true;

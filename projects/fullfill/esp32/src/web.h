@@ -2,9 +2,9 @@
 // only redirects there.
 #pragma once
 
-#include "demo.h"
 #include "nextion.h"
 #include "txsim.h"
+#include "view.h"
 
 // False if the HTTPS server did not start. Requests are served by its own task.
-bool startWeb(Nextion &display, Demo &demo, txsim::Machine &transaction);
+bool startWeb(Nextion &display, View &view, txsim::Machine &transaction);

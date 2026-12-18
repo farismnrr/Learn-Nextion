@@ -1,21 +1,21 @@
 // FullFill V7 on ESP32-S3: drives the Nextion with the same names and values as
-// FullFIll_Teensy, shows demo screens (no sensors yet), and updates the display
-// (.tft) and itself (.bin) over WiFi.
+// FullFIll_Teensy, plays a simulated transaction on it and on the web console (no
+// sensors yet), and updates the display (.tft) and itself (.bin) over WiFi.
 #include <Arduino.h>
 #include <ESPmDNS.h>
 #include <time.h>
 
 #include "config.h"
-#include "demo.h"
 #include "device_lock.h"
 #include "logger.h"
 #include "nextion.h"
 #include "ota_health.h"
 #include "telemetry.h"
+#include "view.h"
 #include "web.h"
 
 static Nextion nextion;
-static Demo demo(nextion);
+static View view(nextion);
 // The transaction is simulated until the sensors are wired: each step is logged like a real one.
 static txsim::Machine transaction([](int level, const char *message) {
   if (level == 2) logger::error("TX", "%s", message);
@@ -46,7 +46,7 @@ static void startNetwork() {
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
     const uint32_t start = millis();
     while (!online() && millis() - start < 15000) {
-      demo.drawReady();
+      view.drawReady();
       delay(400);
     }
   }
@@ -69,32 +69,33 @@ void setup() {
   beginTelemetry();
   nextion.detect();
   logDisplay();
-  demo.show(Screen::Ready);
+  view.sync(transaction.snapshot());
   startNetwork();
-  const bool serving = startWeb(nextion, demo, transaction);
+  const bool serving = startWeb(nextion, view, transaction);
   if (!serving) {
     logger::error("WEB", "Server HTTPS gagal jalan");
     if (firmwarePending()) ESP.restart();  // back to the firmware that could be reached
   }
   std::lock_guard<std::mutex> lock(deviceLock);
-  demo.show(Screen::Ready);
+  view.redraw();
 }
 
-// Buttons, detection and the demo screens, while no web request is using the display.
+// Buttons, detection and the screens, while no web request is using the display.
 static void serveDisplay() {
   std::lock_guard<std::mutex> lock(deviceLock);
   const int button = nextion.pollButton();
   if (button == 2) {  // the display reloaded its ready page in the other theme
-    demo.themeReloaded();
+    view.redraw();
     logger::info("NEXTION", "Tema layar diganti");
-  } else if (button >= 0) {
+  } else if (button >= 0) {  // Tidak / Ya on the paused screen, which has gone back to its first page by itself
     logger::info("NEXTION", "Tombol %s ditekan", button ? "Ya" : "Tidak");
-    demo.pressed(button == 1);
+    transaction.command(button ? "resume" : "end", millis());
+    view.redraw();
   }
 
   if (!nextion.connected() && millis() - lastDetect > 5000) {
     static bool reportedMissing = false;
-    if (nextion.detect()) demo.redraw();
+    if (nextion.detect()) view.redraw();
     lastDetect = millis();
     if (nextion.connected() || !reportedMissing) logDisplay();  // say "missing" once
     reportedMissing = !nextion.connected();
@@ -103,12 +104,19 @@ static void serveDisplay() {
   static uint32_t lastReport = 0;
   if (millis() - lastReport > 3000) {
     lastReport = millis();
-    Serial.println("[status] layar=" + (nextion.connected() ? nextion.model() + "@" + String(nextion.baud()) : String("-")) +
-                   " net=" + (online() ? WiFi.localIP().toString() : "ap " + WiFi.softAPIP().toString()));
+    const bool up = online();
+    char ip[16];
+    snprintf(ip, sizeof(ip), "%s", (up ? WiFi.localIP() : WiFi.softAPIP()).toString().c_str());
+    if (nextion.connected()) Serial.printf("[status] layar=%s@%lu net=%s%s\n", nextion.model().c_str(), (unsigned long)nextion.baud(), up ? "" : "ap ", ip);
+    else Serial.printf("[status] layar=- net=%s%s\n", up ? "" : "ap ", ip);
   }
 
-  demo.tick();
   transaction.tick(millis());
+  static uint32_t lastSync = 0;
+  if (millis() - lastSync >= 50) {  // the screen needs no more than that
+    lastSync = millis();
+    view.sync(transaction.snapshot());
+  }
 }
 
 void loop() {

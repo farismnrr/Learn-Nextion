@@ -38,4 +38,8 @@ private:
 // `value` as a JSON string, quotes included. Control characters are dropped.
 std::string jsonString(const char *value);
 
+// The same, into `out` (`size` bytes, at least 3): never writes past it. A value that does not
+// fit is cut (an escape is never split), and the string is still closed. Returns the length written.
+size_t jsonQuote(const char *value, char *out, size_t size);
+
 }  // namespace devlog

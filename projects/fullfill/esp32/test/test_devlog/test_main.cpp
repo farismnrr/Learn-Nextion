@@ -78,6 +78,30 @@ void test_json_strings_are_escaped() {
   TEST_ASSERT_EQUAL_STRING("\"\xC2\xB7\"", devlog::jsonString("\xC2\xB7").c_str());
 }
 
+void test_a_bounded_json_string_never_overruns() {
+  char out[10];
+  memset(out, '#', sizeof(out));
+  TEST_ASSERT_EQUAL_UINT32(4, devlog::jsonQuote("ab", out, 7));
+  TEST_ASSERT_EQUAL_STRING("\"ab\"", out);
+  TEST_ASSERT_EQUAL_UINT32(3, devlog::jsonQuote("a\n\x01", out, 8));   // control characters are dropped
+  TEST_ASSERT_EQUAL_STRING("\"a\"", out);
+  // too long: cut, closed, and the guard bytes after the buffer are untouched
+  char guarded[8 + 4];
+  memset(guarded, '#', sizeof(guarded));
+  const size_t n = devlog::jsonQuote("abcdefghijkl", guarded, 8);
+  TEST_ASSERT_EQUAL_UINT32(7, n);
+  TEST_ASSERT_EQUAL_STRING("\"abcde\"", guarded);
+  TEST_ASSERT_EQUAL_CHAR('#', guarded[8]);
+  // an escape that does not fit whole is left out, never split
+  memset(guarded, '#', sizeof(guarded));
+  devlog::jsonQuote("ab\"cd", guarded, 6);
+  TEST_ASSERT_EQUAL_STRING("\"ab\"", guarded);
+  memset(guarded, '#', sizeof(guarded));
+  devlog::jsonQuote("ab\"cd", guarded, 7);
+  TEST_ASSERT_EQUAL_STRING("\"ab\\\"\"", guarded);
+  TEST_ASSERT_EQUAL_CHAR('#', guarded[8]);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_empty_ring_has_nothing);
@@ -86,5 +110,6 @@ int main() {
   RUN_TEST(test_long_text_is_cut_between_characters);
   RUN_TEST(test_text_that_is_not_utf8_is_still_bounded);
   RUN_TEST(test_json_strings_are_escaped);
+  RUN_TEST(test_a_bounded_json_string_never_overruns);
   return UNITY_END();
 }

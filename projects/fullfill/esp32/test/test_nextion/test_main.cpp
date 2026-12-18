@@ -36,7 +36,7 @@ void test_noise_is_drained_before_asking_and_before_the_upload_ack() {
   display.comok = "comok 1,101,NX8048P050_011R,52\xff\xff\xffnoise-q";
   display.light = 1;
   TEST_ASSERT_TRUE(nextion.detect());
-  TEST_ASSERT_EQUAL_INT(47, nextion.art(2));
+  TEST_ASSERT_EQUAL_INT(48, nextion.art(2));
   display.ack = std::string("\x00\x05", 2);
   TEST_ASSERT_TRUE(nextion.startUpload(10, 115200));
 }
@@ -86,7 +86,7 @@ void test_no_display_leaves_the_port_at_9600() {
 void test_the_theme_shifts_picture_numbers() {
   display.light = 1;
   nextion.detect();
-  TEST_ASSERT_EQUAL_INT(47, nextion.art(2));
+  TEST_ASSERT_EQUAL_INT(48, nextion.art(2));
   display.light = 0;
   nextion.detect();
   TEST_ASSERT_EQUAL_INT(2, nextion.art(2));
@@ -118,7 +118,7 @@ void test_buttons_are_the_digit_before_a_line_feed() {
 void test_the_display_reports_a_theme_switch() {
   fake::uart->receive("L\n");
   TEST_ASSERT_EQUAL_INT(2, nextion.pollButton());
-  TEST_ASSERT_EQUAL_INT(46, nextion.art(1));
+  TEST_ASSERT_EQUAL_INT(47, nextion.art(1));
   fake::uart->receive("D\n");
   TEST_ASSERT_EQUAL_INT(2, nextion.pollButton());
   TEST_ASSERT_EQUAL_INT(1, nextion.art(1));

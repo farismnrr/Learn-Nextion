@@ -33,9 +33,9 @@ const DEVICE = {
 const KEYS = ['home', 'payment', 'paid', 'place', 'weigh_initial', 'ready_fill', 'dispensing', 'weigh_final', 'remove',
               'reset', 'expired', 'pause', 'device_error'];
 const HOME = {
-  sim: true, state: 0, key: 'home', title: 'Dispenser siap digunakan', text: 'Pilih channel dan volume, lalu mulai transaksi.',
-  step: 0, channel: 'normal', target: 300, price: 2000, ir: false, payment: '—', gross: 0, water: 0, pwm: 0, valve: 'STOP',
-  action: 'Mulai transaksi', command: 'start', alt: '', altCommand: '',
+  sim: true, state: 0, key: 'home', art: 'none', label: '', head: '', detail: '', body: 'Dispenser siap digunakan', body2: '', value: '',
+  step: 0, channel: 'normal', target: 500, percent: 0, price: 2000, ir: false, payment: '—', gross: 0, water: 0, pwm: 0, valve: 'STOP',
+  action: 'Mulai', command: 'start', alt: '', altCommand: '',
 };
 let board;
 const reset = () => {
@@ -133,8 +133,12 @@ const waitText = (page, id, wanted) =>
 // Makes the page poll now instead of in a second.
 const pollNow = page => page.evaluate(() => poll());
 const text = (page, id) => page.textContent('#' + id);
-const state = (n, extra = {}) => ({ ...HOME, state: n, key: KEYS[n], title: 'Tahap ' + n, ...extra });
-const show = async (page, tx) => { board.tx = tx; await pollNow(page); await waitText(page, 'stTitle', tx.title); };
+const state = (n, extra = {}) => ({ ...HOME, state: n, key: KEYS[n], art: 'ready', head: 'Tahap ' + n, body: '', ...extra });
+// the console says the last two of label, head and body
+const said = tx => [tx.label, tx.head, tx.body].filter(Boolean).slice(-2);
+const show = async (page, tx) => { board.tx = tx; await pollNow(page); await waitText(page, 'stTitle', said(tx)[0] ?? ''); };
+const pouring = (percent, extra = {}) => state(6, { art: 'fill', label: 'Sedang mengalirkan air', head: '', body: 'Jangan pindahkan tumbler.',
+  body2: 'Tunggu hingga selesai.', percent, water: percent * 5, target: 500, pwm: 255, valve: 'NORMAL', ...extra });
 
 /* ── theme and pages ─────────────────────────────────────────────── */
 
@@ -283,7 +287,7 @@ test('every state shows its own scene, in both themes, one at a time', async () 
 
 test('a new scene fades in over the old one instead of replacing it at once', async () => {
   const page = await open();
-  await show(page, state(6, { water: 100, target: 300, pwm: 255 }));
+  await show(page, pouring(20));
   await settled(page);
   await show(page, state(7));
   const during = await page.$$eval('#scene .layer', l => l.map(e => e.classList.contains('enter')));
@@ -293,28 +297,77 @@ test('a new scene fades in over the old one instead of replacing it at once', as
   assert.equal(await page.locator('#scene .layer.enter').count(), 0);
 });
 
-test('while pouring, the water rises, the stream runs and a slower pump slows it', async () => {
+test('while pouring, the water rises, the jet runs and a slower pump slows it', async () => {
   const page = await open();
-  await show(page, state(6, { water: 60, target: 300, pwm: 255, valve: 'NORMAL' }));
+  await show(page, pouring(12));
   await settled(page);
-  const level = () => page.$eval('.lvl-rect', e => Number(e.getAttribute('height')));
-  await page.waitForFunction(() => Math.abs(Number(document.querySelector('.lvl-rect').getAttribute('height')) - 94 * 0.2) < 0.5);
+  const height = () => page.$eval('.lvl-rect', e => Number(e.getAttribute('height')));
+  await page.waitForFunction(() => Math.abs(Number(document.querySelector('.lvl-rect').getAttribute('height')) - 94 * 0.12) < 0.5);
   assert.equal(await page.locator('.stream').count(), 1);
-  assert.equal(await page.$eval('.scr-ml', e => e.textContent), '60 / 300 ml');
-  await show(page, state(6, { water: 240, target: 300, pwm: 180, valve: 'SLOW' }));
-  await page.waitForFunction(() => Math.abs(Number(document.querySelector('.lvl-rect').getAttribute('height')) - 94 * 0.8) < 0.5);
-  assert.equal(await page.$eval('.scr-pct', e => e.textContent), '80%');
+  assert.match(await page.$eval('#scene .mini', e => e.textContent), /12%/);
+  const line = () => page.$eval('.inflow', e => Number(e.getAttribute('y2')));
+  const low = await line();
+  await show(page, pouring(48, { pwm: 180, valve: 'SLOW' }));
+  await page.waitForFunction(() => Math.abs(Number(document.querySelector('.lvl-rect').getAttribute('height')) - 94 * 0.48) < 0.5);
+  assert.match(await page.$eval('#scene .mini', e => e.textContent), /48%/);
   assert.equal(await page.$eval('#scene', e => e.style.getPropertyValue('--pwm')), String(180 / 255));
-  assert.ok(await level() > 70);
+  assert.ok(await height() > 40);
+  assert.ok(await line() < low);   // the jet reaches a water line that is higher
 });
 
 test('with reduced motion the water level jumps and nothing loops', async () => {
   const page = await open();
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await show(page, state(6, { water: 150, target: 300, pwm: 255 }));
+  await show(page, pouring(30));
   await settled(page);
-  assert.equal(await page.$eval('.lvl-rect', e => Number(e.getAttribute('height'))), 47);
+  assert.equal(await page.$eval('.lvl-rect', e => Number(e.getAttribute('height'))), 28.2);
   assert.equal(await page.$eval('.stream', e => getComputedStyle(e).animationName), 'none');
+});
+
+test('the channel that is chosen is lit, and the tumbler and the jet stand in its slot', async () => {
+  const page = await open();
+  const lit = () => page.$$eval('.ch-led', l => l.map(e => e.style.fill));
+  const off = (await lit())[0];
+  await show(page, pouring(30, { channel: 'panas' }));
+  await settled(page);
+  assert.equal((await lit()).filter(c => c !== off).length, 1);   // exactly one light is on
+  assert.notEqual((await lit())[0], off);                          // and it is the first (panas)
+  assert.equal(await page.$eval('.slot', e => e.style.transform), 'translateX(-77.7px)');
+  assert.equal(await page.$eval('.ch-box', e => e.style.transform), 'translateX(-67px)');
+  await show(page, pouring(30, { channel: 'dingin' }));
+  assert.equal(await page.$eval('.slot', e => e.style.transform), 'translateX(77.7px)');
+  assert.notEqual((await lit())[2], off);
+  assert.equal((await page.$$eval('.ch-label', l => l.map(e => e.style.fill))).filter(Boolean).length, 3);
+});
+
+test('the small screen draws what the Nextion shows', async () => {
+  const page = await open();
+  const mini = async () => { await settled(page); return page.$eval('#scene .mini', e => e.textContent); };
+  await show(page, state(0, { head: '', body: 'Dispenser siap digunakan' }));
+  assert.match(await mini(), /Dispenser siap digunakan/);
+  assert.match(await mini(), /\d\d:\d\d/);                       // the clock
+  await show(page, state(1, { art: 'qr', label: 'Pembayaran QRIS', head: 'Pindai QR untuk membayar', body: 'Rp 2.000', body2: 'Normal, 500 ml' }));
+  assert.match(await mini(), /Pembayaran QRIS.*Pindai QR untuk.*membayar.*Rp 2\.000.*Normal, 500 ml/);   // the heading in two lines
+  assert.ok(await page.locator('#scene .mini rect[fill="#fff"]').count() === 1);
+  assert.ok(await page.locator('#scene .mini rect[fill="#0A1620"]').count() > 60);      // the code
+  await show(page, state(8, { key: 'remove', art: 'complete', label: 'Transaksi selesai', head: '', detail: 'Pemakaian air Anda', value: '500 ml', body: 'Silakan ambil tumbler Anda.' }));
+  assert.match(await mini(), /Transaksi selesai.*500 ml.*Pemakaian air Anda.*Silakan ambil tumbler Anda\./);
+  await show(page, state(7, { key: 'weigh_final', art: 'weighing', label: 'Pengisian selesai', head: 'Sedang menimbang', body: 'Jangan ambil tumbler Anda.', body2: 'Silakan tunggu.' }));
+  assert.match(await mini(), /Sedang.*menimbang/);
+  await show(page, state(11, { key: 'pause', art: 'paused', label: 'Pengisian dijeda', head: 'Lanjutkan pengisian?', body: '' }));
+  assert.match(await mini(), /Pengisian dijeda.*Lanjutkan.*pengisian\?.*Tidak.*Ya/);
+  await show(page, state(6, { art: 'fill', label: 'Sedang mengalirkan air', head: '', body: 'Jangan pindahkan tumbler.', body2: 'Tunggu hingga selesai.', percent: 40, water: 200 }));
+  assert.equal(await page.locator('#scene .mini rect[width="156.8"]').count(), 1);          // 40% of the bar
+  for (const [percent, color] of [[40, '#E46D70'], [60, '#E6BA6B'], [90, '#40D99A']]) {   // the bar's colour follows the level
+    await show(page, pouring(percent));
+    assert.equal(await page.locator(`#scene .mini rect[height="8"][fill="${color}"]`).count(), 1, `${percent}%`);
+  }
+  await show(page, state(2, { art: 'complete', head: 'Tes & <b>tebal</b>', body: '' }));
+  assert.match(await mini(), /Tes &<b>tebal<\/b>/);               // text, never markup
+  assert.equal(await page.locator('#scene .mini b').count(), 0);
+  await page.click('#theme');                                       // and the light colours
+  await show(page, pouring(60));
+  assert.equal(await page.locator('#scene .mini rect[height="8"][fill="#B7791F"]').count(), 1);
 });
 
 test('the steps show what is done, what is next and what is finished', async () => {
@@ -330,26 +383,22 @@ test('the steps show what is done, what is next and what is finished', async () 
 test('the device status follows the readings', async () => {
   const page = await open();
   await show(page, state(6, {
-    step: 5, ir: true, payment: 'Settlement', gross: 420, water: 240, pwm: 227, valve: 'MEDIUM', target: 750, channel: 'dingin',
-    title: 'Sedang mengisi', text: 'Jangan pindahkan tumbler.', price: 12500,
+    step: 5, ir: true, payment: 'Settlement', gross: 590, water: 240, pwm: 227, valve: 'MEDIUM', channel: 'dingin',
+    head: 'Sedang mengisi', body: 'Jangan pindahkan tumbler.', price: 12500,
   }));
   assert.equal(await text(page, 'ir'), 'Terdeteksi');
   assert.equal(await text(page, 'payment'), 'Settlement');
-  assert.equal(await text(page, 'gross'), '420 g');
+  assert.equal(await text(page, 'gross'), '590 g');
   assert.equal(await text(page, 'waterMl'), '240 ml');
   assert.equal(await text(page, 'valve'), 'MEDIUM');
   assert.equal(await page.getAttribute('#valve', 'class'), 'run');
-  assert.equal(await text(page, 'pwm'), 'PWM 227 / 255');
-  assert.equal(await text(page, 'pwmPct'), '89%');
-  assert.equal(await page.$eval('#pwmBar', e => e.style.width), '89%');
-  assert.equal(await page.getAttribute('#pwmBar >> xpath=..', 'aria-valuenow'), '89');
   assert.equal(await page.getAttribute('[data-profile=MEDIUM]', 'aria-current'), 'true');
   assert.equal(await page.getAttribute('[data-profile=NORMAL]', 'aria-current'), null);
   assert.equal(await text(page, 'stText'), 'Jangan pindahkan tumbler.');
   assert.equal(await text(page, 'price'), 'Rp 12.500');
   assert.equal(await page.getAttribute('[data-channel=dingin]', 'aria-pressed'), 'true');
-  assert.equal(await page.getAttribute('[data-target="750"]', 'aria-pressed'), 'true');
-  await show(page, state(0, { title: 'Siaga' }));
+  assert.equal(await page.locator('#pwm, #pwmBar, [data-target]').count(), 0);   // no power bar, no choice of volume
+  await show(page, state(0, { head: 'Siaga' }));
   assert.equal(await text(page, 'ir'), 'Kosong');
   assert.equal(await page.getAttribute('#valve', 'class'), '');
 });
@@ -357,10 +406,8 @@ test('the device status follows the readings', async () => {
 test('choices can be changed only while idle', async () => {
   const page = await open();
   assert.equal(await page.isDisabled('[data-channel=panas]'), false);
-  assert.equal(await page.isDisabled('[data-target="500"]'), false);
   await show(page, state(1, { step: 1 }));
   assert.equal(await page.isDisabled('[data-channel=panas]'), true);
-  assert.equal(await page.isDisabled('[data-target="500"]'), true);
 });
 
 test('buttons send the console header and show the answer', async () => {
@@ -368,15 +415,12 @@ test('buttons send the console header and show the answer', async () => {
   board.after = { channel: 'dingin' };
   await page.click('[data-channel=dingin]');
   await page.waitForSelector('[data-channel=dingin][aria-pressed=true]');
-  board.after = { target: 500 };
-  await page.click('[data-target="500"]');
-  await page.waitForSelector('[data-target="500"][aria-pressed=true]');
-  board.after = { ...state(1, { step: 1, title: 'Pembayaran QRIS', action: 'Batalkan transaksi', command: 'cancel' }) };
-  assert.equal(await text(page, 'primary'), 'Mulai transaksi');
+  board.after = { ...state(1, { step: 1, head: 'Pembayaran QRIS', action: 'Batalkan transaksi', command: 'cancel' }) };
+  assert.equal(await text(page, 'primary'), 'Mulai');
   await page.click('#primary');
   await waitText(page, 'stTitle', 'Pembayaran QRIS');
   assert.equal(await text(page, 'primary'), 'Batalkan transaksi');
-  assert.deepEqual(board.posts.map(p => p.query), [{ channel: 'dingin' }, { target: '500' }, { cmd: 'start' }]);
+  assert.deepEqual(board.posts.map(p => p.query), [{ channel: 'dingin' }, { cmd: 'start' }]);
 });
 
 test('the footer shows one or two buttons, or none', async () => {
@@ -401,7 +445,7 @@ test('a scenario can be tried only where it makes sense', async () => {
     assert.deepEqual(await enabled(), expected(n), KEYS[n]);
   }
   await show(page, state(1));
-  board.after = state(10, { title: 'Kedaluwarsa' });
+  board.after = state(10, { head: 'Kedaluwarsa' });
   await page.click('[data-cmd=expire]');
   await waitText(page, 'stTitle', 'Kedaluwarsa');
   assert.deepEqual(board.posts.map(p => p.query), [{ cmd: 'expire' }]);

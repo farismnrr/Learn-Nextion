@@ -72,24 +72,23 @@ const char *resetReason() {
   }
 }
 
-String deviceJson() {
-  String s = "{\"heapFree\":" + String(ESP.getFreeHeap());
-  s += ",\"heapTotal\":" + String(ESP.getHeapSize());
-  s += ",\"heapMin\":" + String(ESP.getMinFreeHeap());
-  // 0 when PSRAM is not enabled in this build.
-  s += ",\"psramFree\":" + String(ESP.getFreePsram());
-  s += ",\"psramTotal\":" + String(ESP.getPsramSize());
-  s += ",\"appSize\":" + String(appSize);
-  s += ",\"sketchSize\":" + String(sketchSize);
-  s += ",\"otaSize\":" + String(nextSize);
-  s += ",\"flashSize\":" + String(flashSize);
-  s += ",\"chip\":\"" + String(ESP.getChipModel()) + "\"";
-  s += ",\"cpuMHz\":" + String(getCpuFrequencyMhz());
-  s += ",\"rssi\":" + (online() ? String(WiFi.RSSI()) : String("null"));
+bool deviceJson(char *out, size_t size) {
   // null: no data partition. "used" null: the partition is there but not mounted.
-  s += ",\"fs\":";
-  if (!fsTotal) s += "null";
-  else s += "{\"total\":" + String(fsTotal) + ",\"used\":" + (fsMounted ? String(fsUsed) : String("null")) + "}";
-  s += "}";
-  return s;
+  char fs[64] = "null";
+  if (fsTotal) {
+    if (fsMounted) snprintf(fs, sizeof(fs), "{\"total\":%u,\"used\":%u}", (unsigned)fsTotal, (unsigned)fsUsed);
+    else snprintf(fs, sizeof(fs), "{\"total\":%u,\"used\":null}", (unsigned)fsTotal);
+  }
+  char rssi[12] = "null";
+  if (online()) snprintf(rssi, sizeof(rssi), "%d", (int)WiFi.RSSI());
+  // psram* are 0 when PSRAM is not enabled in this build.
+  const int n = snprintf(out, size,
+                         "{\"heapFree\":%u,\"heapTotal\":%u,\"heapMin\":%u,\"psramFree\":%u,\"psramTotal\":%u,"
+                         "\"appSize\":%u,\"sketchSize\":%u,\"otaSize\":%u,\"flashSize\":%u,\"chip\":\"%s\","
+                         "\"cpuMHz\":%u,\"rssi\":%s,\"fs\":%s}",
+                         (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getHeapSize(), (unsigned)ESP.getMinFreeHeap(),
+                         (unsigned)ESP.getFreePsram(), (unsigned)ESP.getPsramSize(), (unsigned)appSize,
+                         (unsigned)sketchSize, (unsigned)nextSize, (unsigned)flashSize, ESP.getChipModel(),
+                         (unsigned)getCpuFrequencyMhz(), rssi, fs);
+  return n > 0 && (size_t)n < size;
 }

@@ -4,12 +4,12 @@
 #include "FakeDisplay.h"
 #include "Update.h"
 #include "WiFi.h"
-#include "demo.h"
 #include "esp_https_server.h"
 #include "esp_ota_ops.h"
 #include "esp_tls.h"
 #include "logs.h"
 #include "telemetry.h"
+#include "view.h"
 #include "web.h"
 
 // Built on first use, after main.cpp's own display, so fake::uart is this one's.
@@ -17,8 +17,8 @@ static Nextion &display() {
   static Nextion instance;
   return instance;
 }
-static Demo &screens() {
-  static Demo instance(display());
+static View &screens() {
+  static View instance(display());
   return instance;
 }
 static txsim::Machine &simulation() {
@@ -145,11 +145,21 @@ void test_lines_that_scrolled_away_are_counted() {
   TEST_CONTAINS("\"lost\":0", x.response);
 }
 
-void test_a_change_needs_the_password_and_the_console_header() {
-  TEST_ASSERT_EQUAL_STRING("401 Unauthorized", post("/screen?name=quota", {}).status.c_str());
-  TEST_ASSERT_EQUAL_STRING("401 Unauthorized", post("/tx?cmd=start", {}).status.c_str());
+void test_the_worst_log_line_still_fits_in_one_piece() {
   const uint32_t from = logger::end();
-  const fake::Exchange x = post("/screen?name=quota", signedIn());
+  logger::info("T", "%s", std::string(300, '"').c_str());   // every character needs an escape
+  const fake::Exchange x = get("/logs?since=" + std::to_string(from));
+  TEST_CONTAINS("\"lines\":[[", x.response);
+  TEST_ASSERT_EQUAL_CHAR('}', x.response.back());
+  TEST_ASSERT_EQUAL_CHAR(']', x.response[x.response.size() - 2]);
+  TEST_CONTAINS("\\\"\\\"\\\"\"]]}", x.response);   // the line is cut, but closed
+}
+
+void test_a_change_needs_the_password_and_the_console_header() {
+  TEST_ASSERT_EQUAL_STRING("401 Unauthorized", post("/tx?cmd=start", {}).status.c_str());
+  TEST_ASSERT_EQUAL_STRING("401 Unauthorized", post("/tx?channel=panas", {}).status.c_str());
+  const uint32_t from = logger::end();
+  const fake::Exchange x = post("/tx?channel=panas", signedIn());
   TEST_ASSERT_EQUAL_STRING("403 Forbidden", x.status.c_str());
   TEST_CONTAINS("ditolak", logsSince(from));
 
@@ -162,33 +172,24 @@ void test_a_change_needs_the_password_and_the_console_header() {
   TEST_ASSERT_EQUAL_UINT32(0, Update.expected);
 }
 
-void test_the_screen_can_be_chosen() {
-  const fake::Exchange x = post("/screen?name=confirm", fromConsole());
-  TEST_ASSERT_EQUAL_STRING("ok", x.response.c_str());
-  TEST_ASSERT_EQUAL_STRING("confirm", screens().modeName());
-  TEST_ASSERT_EQUAL_STRING("400 Bad Request", post("/screen?name=disco", fromConsole()).status.c_str());
-  TEST_ASSERT_EQUAL_STRING("400 Bad Request", post("/screen", fromConsole()).status.c_str());
-  // a value too long for the buffer counts as none
-  TEST_ASSERT_EQUAL_STRING("400 Bad Request", post("/screen?name=" + std::string(60, 'a'), fromConsole()).status.c_str());
-  TEST_ASSERT_EQUAL_STRING("400 Bad Request", post("/screen?name=" + std::string(200, 'a'), fromConsole()).status.c_str());
-}
-
 void test_the_simulated_transaction_is_shown_and_driven() {
   fake::Exchange x = get("/tx");
   TEST_ASSERT_EQUAL_STRING("application/json", x.type.c_str());
   TEST_CONTAINS("\"sim\":true,\"state\":0,\"key\":\"home\"", x.response);
+  TEST_CONTAINS("\"body\":\"Dispenser siap digunakan\"", x.response);   // the words of the Nextion's ready screen
+  TEST_CONTAINS("\"target\":500", x.response);                            // one size of tumbler
+  TEST_LACKS("\"title\"", x.response);
 
   x = post("/tx?channel=dingin", fromConsole());
   TEST_CONTAINS("\"channel\":\"dingin\"", x.response);
-  x = post("/tx?target=500", fromConsole());
-  TEST_CONTAINS("\"target\":500", x.response);
-  TEST_ASSERT_EQUAL_STRING("409 Conflict", post("/tx?target=400", fromConsole()).status.c_str());
   TEST_ASSERT_EQUAL_STRING("409 Conflict", post("/tx?channel=suam", fromConsole()).status.c_str());
   TEST_ASSERT_EQUAL_STRING("409 Conflict", post("/tx", fromConsole()).status.c_str());
   TEST_ASSERT_EQUAL_STRING("409 Conflict", post("/tx?cmd=pause", fromConsole()).status.c_str());
 
   x = post("/tx?cmd=start", fromConsole());
   TEST_CONTAINS("\"key\":\"payment\"", x.response);
+  TEST_CONTAINS("\"body2\":\"Dingin, 500 ml\"", x.response);
+  TEST_ASSERT_EQUAL_STRING("409 Conflict", post("/tx?target=300", fromConsole()).status.c_str());   // the size is not a choice any more
   TEST_ASSERT_EQUAL_STRING("409 Conflict", post("/tx?channel=panas", fromConsole()).status.c_str());  // not while it runs
   TEST_CONTAINS("\"key\":\"payment\"", get("/tx").response);
   x = post("/tx?cmd=cancel", fromConsole());
@@ -209,7 +210,9 @@ void test_a_display_file_reaches_the_display() {
   TEST_ASSERT_EQUAL_STRING("Layar sudah diupdate", x.response.c_str());
   TEST_CONTAINS("whmi-wris 9000,115200,1", panel.log);
   TEST_ASSERT_TRUE(panel.received == data);
-  TEST_CONTAINS("page 0", panel.log);  // back to the ready screen afterwards
+  panel.log.clear();
+  screens().sync(simulation().snapshot());   // the next pass of the loop
+  TEST_CONTAINS("page 0", panel.log);        // back to the ready screen afterwards
 }
 
 void test_the_upload_speed_has_a_default() {
@@ -334,8 +337,8 @@ int main() {
   RUN_TEST(test_status_without_a_network_or_display);
   RUN_TEST(test_the_log_is_handed_out_a_page_at_a_time);
   RUN_TEST(test_lines_that_scrolled_away_are_counted);
+  RUN_TEST(test_the_worst_log_line_still_fits_in_one_piece);
   RUN_TEST(test_a_change_needs_the_password_and_the_console_header);
-  RUN_TEST(test_the_screen_can_be_chosen);
   RUN_TEST(test_the_simulated_transaction_is_shown_and_driven);
   RUN_TEST(test_a_display_file_reaches_the_display);
   RUN_TEST(test_the_upload_speed_has_a_default);

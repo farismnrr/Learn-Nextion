@@ -71,24 +71,29 @@ h3{font-size:15px;font-weight:500;color:var(--muted)}
 .layer{grid-area:1/1;transition:opacity .55s ease}
 .layer.enter{opacity:0}
 .scene svg{display:block;width:100%;height:auto;border-radius:8px}
-/* the water: it grows from the tap, shines as it falls, drips, and rings where it lands */
-.scene .stream{stroke-dasharray:46;animation:grow .5s ease-out both,pulse calc(.7s/var(--pwm,1)) ease-in-out .5s infinite alternate}
-.scene .shine{stroke-dasharray:6 8;animation:flow calc(.5s/var(--pwm,1)) linear infinite}
-.scene .splash{transform-box:fill-box;transform-origin:center;animation:splash .45s ease-in-out infinite alternate}
-.scene .ripple{transform-box:fill-box;transform-origin:center;opacity:0;animation:ripple 1s ease-out infinite}
-.scene .ripple.r2{animation-delay:.5s}
-.scene .drip{opacity:0;animation:drip calc(.8s/var(--pwm,1)) ease-in infinite}
-.scene .drip.d2{animation-delay:.4s}
-@keyframes grow{from{stroke-dashoffset:46}to{stroke-dashoffset:0}}
-@keyframes pulse{from{stroke-width:3.1}to{stroke-width:3.9}}
-@keyframes flow{to{stroke-dashoffset:-14}}
-@keyframes splash{from{transform:scale(.7)}to{transform:scale(1.5)}}
-@keyframes ripple{from{transform:scale(.4);opacity:.9}to{transform:scale(2.4);opacity:0}}
-@keyframes drip{0%{transform:translateY(0);opacity:0}15%{opacity:.9}100%{transform:translateY(32px);opacity:0}}
+.slot{transition:transform .55s ease}
+.ch-ring,.ch-box{transition:transform .55s ease}
+.ch-label,.ch-led,.ch-dot{transition:fill .4s}
+.mini{font-family:Lato,"Segoe UI",system-ui,sans-serif}
+/* the jet: it grows out of the tap, thins and wavers as it falls, and the air it carries rises in the tumbler */
+.scene .stream{transform-box:fill-box;transform-origin:50% 0;animation:grow .45s cubic-bezier(.2,.7,.3,1) both,waver calc(.9s/var(--pwm,1)) ease-in-out .45s infinite alternate}
+.scene .shine{stroke-dasharray:5 9;animation:run calc(.45s/var(--pwm,1)) linear infinite}
+.scene .inflow{stroke-dasharray:9 5;animation:run calc(.5s/var(--pwm,1)) linear infinite}
+.scene .foam{transform-box:fill-box;transform-origin:center;animation:foam calc(.55s/var(--pwm,1)) ease-in-out infinite alternate}
+.scene .bubbles circle{fill:#D9F6FC;opacity:0;animation:rise calc(1.6s/var(--pwm,1)) ease-in infinite}
+.scene .bubbles circle:nth-child(2){animation-delay:.5s}.scene .bubbles circle:nth-child(3){animation-delay:1s}
+.scene .spray{opacity:0;animation:spray calc(.7s/var(--pwm,1)) ease-out infinite}
+.scene .spray.b{animation-delay:.3s;--dx:4px}.scene .spray.a{--dx:-4px}
+@keyframes grow{from{transform:scaleY(0);opacity:.2}to{transform:scaleY(1);opacity:1}}
+@keyframes waver{from{transform:scaleX(.82)}to{transform:scaleX(1.12)}}
+@keyframes run{to{stroke-dashoffset:-14}}
+@keyframes foam{from{transform:scale(.8,.7)}to{transform:scale(1.25,1.2)}}
+@keyframes rise{0%{transform:translateY(24px);opacity:0}20%{opacity:.8}100%{transform:translateY(-4px);opacity:0}}
+@keyframes spray{0%{transform:translate(0,0);opacity:0}15%{opacity:.9}100%{transform:translate(var(--dx,0),-9px);opacity:0}}
 @media(prefers-reduced-motion:reduce){
-.layer{transition:none}
-.scene .stream,.scene .shine,.scene .splash,.scene .ripple,.scene .drip{animation:none}
-.scene .ripple,.scene .drip{display:none}
+.layer,.slot,.ch-ring,.ch-box,.ch-label,.ch-led,.ch-dot{transition:none}
+.scene .stream,.scene .shine,.scene .inflow,.scene .foam{animation:none}
+.scene .bubbles,.scene .spray{display:none}
 }
 
 .status{grid-area:status;padding:18px 20px}
@@ -100,8 +105,6 @@ dd{font-weight:650;text-align:right;overflow-wrap:anywhere}
 .status dd{font-size:17px}
 #valve{transition:color .3s}
 #valve.run{color:var(--primary)}
-.pwm{display:flex;justify-content:space-between;margin:14px 0 6px;font-weight:500}
-.pwm span+span{color:var(--muted)}
 .status h3{margin:18px 0 6px;font-size:13px}
 .profiles{list-style:none}
 .profiles li{display:flex;justify-content:space-between;padding:3px 0}
@@ -174,8 +177,7 @@ h1{font-size:30px}
 .air{grid-template-columns:1fr;gap:14px;grid-template-areas:"titles" "config" "scene" "foot" "try" "flow" "status" "log"}
 .config{grid-template-columns:1fr 1fr;padding:14px}
 .field{padding:0;border:0}
-.field:nth-child(1),.field:nth-child(2){grid-column:1/-1}
-.field:nth-child(4){text-align:right}
+.field:nth-child(1),.field:nth-child(4){grid-column:1/-1}
 .big{font-size:22px}
 .flow{padding:16px 12px 12px 16px}
 .foot{flex-direction:column;align-items:stretch;gap:12px}

@@ -53,4 +53,20 @@ std::string jsonString(const char *value) {
   return out + "\"";
 }
 
+size_t jsonQuote(const char *value, char *out, size_t size) {
+  size_t n = 0;
+  out[n++] = '"';
+  for (; *value; value++) {
+    const unsigned char c = static_cast<unsigned char>(*value);
+    const bool escape = c == '"' || c == '\\';
+    if (c < 0x20) continue;
+    if (n + (escape ? 2 : 1) + 2 > size) break;   // room for the closing quote and the terminator
+    if (escape) out[n++] = '\\';
+    out[n++] = static_cast<char>(c);
+  }
+  out[n++] = '"';
+  out[n] = 0;
+  return n;
+}
+
 }  // namespace devlog

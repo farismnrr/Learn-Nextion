@@ -8,33 +8,42 @@ namespace txsim {
 namespace {
 
 constexpr int PRICE = 2000;
-constexpr int TUMBLER_GRAMS = 180;  // the empty tumbler on the scale
+// One tumbler for every transaction: the common 500 ml stainless one, about 350 g empty (listings
+// for 500 ml insulated bottles give 300 to 400 g).
+constexpr int TUMBLER_GRAMS = 350;
 
 struct Info {
-  const char *key, *title, *text;
+  const char *key, *art, *label, *head, *detail, *body, *body2;
   int step;  // -1: unchanged
   const char *action, *command, *alt, *altCommand;
 };
 
+// The texts are the V7 display's: label (small, above), head (large), detail (under a figure),
+// body and body2 (the lines at the bottom). Empty ones are not drawn. "art" names the picture in
+// the circle on the right.
 const Info INFO[STATES] = {
-    {"home", "Dispenser siap digunakan", "Pilih channel dan volume, lalu mulai transaksi.", 0, "Mulai transaksi", "start", "", ""},
-    {"payment", "Pembayaran QRIS", "Pindai QR untuk membayar.", 1, "Batalkan transaksi", "cancel", "", ""},
-    {"paid", "Pembayaran berhasil", "Pembayaran telah diterima.", 1, "Batalkan transaksi", "cancel", "", ""},
-    {"place", "Letakkan tumbler", "Letakkan tumbler di bawah kucuran.", 2, "Batalkan transaksi", "cancel", "", ""},
-    {"weigh_initial", "Menimbang tumbler", "Jangan pindahkan tumbler.", 3, "Batalkan transaksi", "cancel", "", ""},
-    {"ready_fill", "Siap mengisi", "Sapukan tangan pada sensor touchless.", 4, "Batalkan transaksi", "cancel", "", ""},
-    {"dispensing", "Sedang mengisi", "Jangan pindahkan tumbler.", 5, "Jeda pengisian", "pause", "", ""},
-    {"weigh_final", "Menimbang akhir", "Tunggu hingga penimbangan selesai.", 6, "", "", "", ""},
-    {"remove", "Ambil tumbler", "Silakan ambil tumbler Anda.", 7, "Akhiri transaksi", "end", "", ""},
-    {"reset", "Menyiapkan dispenser", "Mohon tunggu sebentar.", 8, "", "", "", ""},
-    {"expired", "Pembayaran kedaluwarsa", "Silakan mulai transaksi baru.", 1, "Mulai kembali", "end", "", ""},
-    {"pause", "Pengisian dijeda", "Lanjutkan atau akhiri pengisian.", 5, "Lanjutkan pengisian", "resume", "Akhiri pengisian", "end"},
-    {"device_error", "Gangguan dispenser", "Silakan ambil tumbler Anda.", -1, "Mulai kembali", "end", "", ""},
+    {"home", "none", "", "", "", "Dispenser siap digunakan", "", 0, "Mulai", "start", "", ""},
+    {"payment", "qr", "Pembayaran QRIS", "Pindai QR untuk membayar", "", "", "", 1, "Batalkan transaksi", "cancel", "", ""},
+    {"paid", "complete", "Pembayaran QRIS", "Pembayaran berhasil", "", "Pembayaran telah diterima.", "", 1, "Batalkan transaksi", "cancel", "", ""},
+    {"place", "ready", "Persiapan", "Letakkan tumbler", "", "Letakkan tumbler di bawah kucuran.", "", 2, "Batalkan transaksi", "cancel", "", ""},
+    {"weigh_initial", "weighing", "Persiapan", "Menimbang tumbler", "", "Jangan pindahkan tumbler.", "", 3, "Batalkan transaksi", "cancel", "", ""},
+    {"ready_fill", "quota", "Persiapan", "Siap mengisi", "", "Sapukan tangan pada sensor touchless.", "", 4, "Batalkan transaksi", "cancel", "", ""},
+    {"dispensing", "fill", "Sedang mengalirkan air", "", "", "Jangan pindahkan tumbler.", "Tunggu hingga selesai.", 5, "Jeda pengisian", "pause", "", ""},
+    {"weigh_final", "weighing", "Pengisian selesai", "Sedang menimbang", "", "Jangan ambil tumbler Anda.", "Silakan tunggu.", 6, "", "", "", ""},
+    {"remove", "complete", "Transaksi selesai", "", "Pemakaian air Anda", "Silakan ambil tumbler Anda.", "", 7, "Akhiri transaksi", "end", "", ""},
+    {"reset", "pending", "Transaksi selesai", "Menyiapkan dispenser", "", "Mohon tunggu sebentar.", "", 8, "", "", "", ""},
+    {"expired", "alert", "Pembayaran QRIS", "Pembayaran kedaluwarsa", "", "Silakan mulai transaksi baru.", "", 1, "Mulai kembali", "end", "", ""},
+    {"pause", "paused", "Pengisian dijeda", "Lanjutkan pengisian?", "", "", "", 5, "Ya", "resume", "Tidak", "end"},
+    {"device_error", "alert", "Maaf,", "Terjadi gangguan pada dispenser", "", "Silakan ambil tumbler Anda.", "", -1, "Mulai kembali", "end", "", ""},
 };
+
+// The headline of a state, for the log: the last two of label, head and body are what people read.
+const char *headline(const Info &info) { return *info.head ? info.head : *info.label ? info.label : info.body; }
 
 const char *const STEP[] = {"Siaga", "Otorisasi transaksi", "Deteksi IR", "Pembacaan HX711", "Sensor touchless",
                             "Pengaturan aliran", "Verifikasi berat", "Pembersihan transaksi", "Pembersihan transaksi"};
 const char *const CHANNEL[] = {"panas", "normal", "dingin"};
+const char *const CHANNEL_NAME[] = {"Panas", "Normal", "Dingin"};
 
 // How long a state lasts when nothing else ends it, in ms; 0 waits for a command.
 uint32_t lasts(State s) {
@@ -95,7 +104,7 @@ void Machine::enter(State next, uint32_t now) {
     water_ = 0;
   }
   const int level = next == State::DeviceError ? 2 : next == State::Expired ? 1 : 0;
-  note(level, std::string(STEP[step_]) + " · " + info.title);
+  note(level, std::string(STEP[step_]) + " · " + headline(info));
 }
 
 void Machine::tick(uint32_t now) {
@@ -103,9 +112,9 @@ void Machine::tick(uint32_t now) {
   last_ = now;
   if (dt > 1000) dt = 1000;  // a stalled loop must not pour a whole tumbler at once
   if (state_ == State::Dispensing) {
-    water_ += profile(100.0f * water_ / target_).mlPerSecond * dt / 1000.0f;
-    if (water_ >= target_) {
-      water_ = target_;
+    water_ += profile(100.0f * water_ / TUMBLER_ML).mlPerSecond * dt / 1000.0f;
+    if (water_ >= TUMBLER_ML) {
+      water_ = TUMBLER_ML;
       enter(State::WeighFinal, now);
     }
     return;
@@ -148,30 +157,60 @@ bool Machine::setChannel(const char *name) {
   return false;
 }
 
-bool Machine::setTarget(int ml) {
-  if (state_ != State::Home || (ml != 300 && ml != 500 && ml != 750)) return false;
-  target_ = ml;
-  note(0, "Target air: " + std::to_string(ml) + " ml");
-  return true;
+Snapshot Machine::snapshot() const {
+  const Info &info = INFO[static_cast<int>(state_)];
+  const bool pouring = state_ == State::Dispensing;
+  const Flow flow = profile(100.0f * water_ / TUMBLER_ML);
+  Snapshot s{};
+  s.state = state_;
+  s.channel = channel_;
+  s.key = info.key;
+  s.art = info.art;
+  s.label = info.label;
+  s.head = info.head;
+  s.detail = info.detail;
+  s.payment = state_ == State::Payment ? "Menunggu"
+              : state_ == State::Expired ? "Kedaluwarsa"
+              : within(state_, State::Paid, State::Remove) || state_ == State::Pause || state_ == State::DeviceError ? "Settlement"
+                                                                                                                    : "—";
+  s.valve = pouring ? flow.name : "STOP";
+  s.action = info.action;
+  s.command = info.command;
+  s.alt = info.alt;
+  s.altCommand = info.altCommand;
+  if (state_ == State::Payment) {
+    snprintf(s.body, sizeof(s.body), "Rp %d.%03d", PRICE / 1000, PRICE % 1000);
+    snprintf(s.body2, sizeof(s.body2), "%s, %d ml", CHANNEL_NAME[static_cast<int>(channel_)], TUMBLER_ML);
+  } else {
+    snprintf(s.body, sizeof(s.body), "%s", info.body);
+    snprintf(s.body2, sizeof(s.body2), "%s", info.body2);
+  }
+  s.water = static_cast<int>(water_ + 0.5f);
+  s.percent = s.water * 100 / TUMBLER_ML;
+  if (state_ == State::Remove) snprintf(s.value, sizeof(s.value), "%d ml", s.water);
+  s.step = step_;
+  s.pwm = pouring ? flow.pwm : 0;
+  s.gross = tumbler_ ? TUMBLER_GRAMS + s.water : 0;
+  s.ir = tumbler_;
+  return s;
+}
+
+size_t Machine::json(char *out, size_t size) const {
+  const Snapshot s = snapshot();
+  const int n = snprintf(out, size,
+                         "{\"sim\":true,\"state\":%d,\"key\":\"%s\",\"art\":\"%s\",\"label\":\"%s\",\"head\":\"%s\","
+                         "\"detail\":\"%s\",\"body\":\"%s\",\"body2\":\"%s\",\"value\":\"%s\",\"step\":%d,\"channel\":\"%s\","
+                         "\"target\":%d,\"percent\":%d,\"price\":%d,\"ir\":%s,\"payment\":\"%s\",\"gross\":%d,\"water\":%d,"
+                         "\"pwm\":%d,\"valve\":\"%s\",\"action\":\"%s\",\"command\":\"%s\",\"alt\":\"%s\",\"altCommand\":\"%s\"}",
+                         static_cast<int>(s.state), s.key, s.art, s.label, s.head, s.detail, s.body, s.body2, s.value, s.step,
+                         CHANNEL[static_cast<int>(s.channel)], TUMBLER_ML, s.percent, PRICE, s.ir ? "true" : "false", s.payment,
+                         s.gross, s.water, s.pwm, s.valve, s.action, s.command, s.alt, s.altCommand);
+  return n < 0 ? 0 : (static_cast<size_t>(n) < size ? static_cast<size_t>(n) : size - 1);
 }
 
 std::string Machine::json() const {
-  const Info &info = INFO[static_cast<int>(state_)];
-  const bool pouring = state_ == State::Dispensing;
-  const Flow flow = profile(100.0f * water_ / target_);
-  const char *payment = state_ == State::Payment ? "Menunggu"
-                        : state_ == State::Expired ? "Kedaluwarsa"
-                        : within(state_, State::Paid, State::Remove) || state_ == State::Pause || state_ == State::DeviceError ? "Settlement"
-                                                                                                                              : "—";
-  const int water = static_cast<int>(water_ + 0.5f);
-  char out[640];
-  snprintf(out, sizeof(out),
-           "{\"sim\":true,\"state\":%d,\"key\":\"%s\",\"title\":\"%s\",\"text\":\"%s\",\"step\":%d,\"channel\":\"%s\","
-           "\"target\":%d,\"price\":%d,\"ir\":%s,\"payment\":\"%s\",\"gross\":%d,\"water\":%d,\"pwm\":%d,"
-           "\"valve\":\"%s\",\"action\":\"%s\",\"command\":\"%s\",\"alt\":\"%s\",\"altCommand\":\"%s\"}",
-           static_cast<int>(state_), info.key, info.title, info.text, step_, CHANNEL[static_cast<int>(channel_)], target_, PRICE,
-           tumbler_ ? "true" : "false", payment, tumbler_ ? TUMBLER_GRAMS + water : 0, water, pouring ? flow.pwm : 0,
-           pouring ? flow.name : "STOP", info.action, info.command, info.alt, info.altCommand);
+  char out[JSON_MAX];
+  json(out, sizeof(out));
   return out;
 }
 

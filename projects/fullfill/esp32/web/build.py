@@ -36,31 +36,72 @@ def fill(page, key, value):
     return page.replace(mark, value)
 
 
+def _group_end(svg, start):
+    """Index just past the </g> that closes the <g ...> starting at `start`."""
+    depth = 0
+    for m in re.finditer(r"<g\b[^>]*>|</g>", svg[start:]):
+        depth += 1 if m.group(0) != "</g>" else -1
+        if depth == 0:
+            return start + m.end()
+    raise AssertionError("unbalanced <g>")
+
+
 def tag(svg, key):
-    """Marks the parts of a scene the page moves: the stream while pouring, the water level in the
-    tumbler and on the small screen (while pouring and paused). A scene that no longer has them
-    fails the build, so a redrawn one cannot silently lose its animation."""
+    """Prepares a scene for the page: marks the parts the page moves and sets the tumbler's figures.
+
+    The page moves the stream and the water level while pouring, the lit channel (the slot, its
+    light and tap dot, the tumbler), and the clock on the small screen. A scene that no longer
+    has these parts fails the build, so a redrawn one cannot silently lose them.
+    """
     def put(pattern, replacement, count=1):
         nonlocal svg
         svg, n = re.subn(pattern, replacement, svg)
         assert n == count, f"{key}: {pattern!r} matched {n} times, not {count}"
 
+    # which channel is lit: the three labels and lights, the ring, the slot box, the tap dots
+    labels = re.findall(r'<text x="(?:183|250|317)" y="181"', svg)
+    assert len(labels) == 3, key
+    for i, x in enumerate((183, 250, 317)):
+        put(rf'<text (x="{x}" y="181")', rf'<text class="ch-label" data-i="{i}" \1')
+        put(rf'<circle (cx="{x}" cy="213" r="3.1")', rf'<circle class="ch-led" data-i="{i}" \1')
+    for i, x in enumerate((164, 231, 298)):
+        put(rf'<circle (cx="{x}" cy="276" r="2.6")', rf'<circle class="ch-dot" data-i="{i}" \1')
+    put(r'<circle (cx="250" cy="213" r="6")', r'<circle class="ch-ring" \1')
+    put(r'<rect (x="221" y="259" width="58" height="154" rx="7")', r'<rect class="ch-box" \1', count=2)
+    # the tumbler in the bay moves with the lit slot
+    m = re.search(r'<g transform="translate\(233 478\) scale\(0.78\)">', svg)
+    if m:
+        end = _group_end(svg, m.start())
+        svg = svg[:m.start()] + '<g class="slot">' + svg[m.start():end] + "</g>" + svg[end:]
+
+    # The small screen is the display's: the page draws it (console.js), from the same snapshot the
+    # display is driven by. The design's own drawing of it is dropped.
+    put(r'(<svg width="116" height="69.6" viewBox="0 0 800 480" x="192" y="66">).*?</svg>', r'\1<g class="mini"/></svg>')
+
     if key in ("dispensing", "pause"):
-        put(r'<rect (x="-15" y="[\d.-]+" width="30" height="[\d.]+" rx="3" fill="url\(#water\)")',
-            r'<rect class="lvl-rect" \1')
+        put(r'<rect (x="-15" y="[\d.-]+" width="30" height="[\d.]+" rx="3" fill="url\(#water\)")', r'<rect class="lvl-rect" \1')
         put(r'(class="lvl-rect"[^>]*/>)<path (d="M-15 [^"]*")', r'\1<path class="lvl-wave" \2')
-        put(r'<text (x="44" y="260"[^>]*>)(\d+%)</text>', r'<text class="scr-pct" \1\2</text>')
-        put(r'<text (x="50" y="306"[^>]*>)(\d+ / \d+ ml)</text>', r'<text class="scr-ml" \1\2</text>')
-        put(r'(<rect x="50" y="332" width="344"[^>]*/>)<rect (x="50" y="332" width="[\d.]+")', r'\1<rect class="scr-bar" \2')
     if key == "dispensing":
-        put(r'<path (d="M233 330C231 344 235 355 233 369")', r'<path class="stream" \1')
-        put(r'<path (d="M233 331V369")', r'<path class="shine" \1')
-        put(r'<circle (cx="233" cy="368" r="2")', r'<circle class="splash" \1')
-        put(r'</svg>$', '<ellipse class="ripple" cx="233" cy="369" rx="5" ry="1.6" fill="none" stroke="#C1F1FA" stroke-width="1"/>'
-            '<ellipse class="ripple r2" cx="233" cy="369" rx="5" ry="1.6" fill="none" stroke="#C1F1FA" stroke-width="1"/>'
-            '<circle class="drip" cx="233" cy="338" r="1.4" fill="#C1F1FA"/>'
-            '<circle class="drip d2" cx="233" cy="338" r="1.1" fill="#C1F1FA"/></svg>')
+        # the design's stream (three bare shapes) becomes a tapering jet that runs into the tumbler
+        put(r'<path d="M233 330C231 344 235 355 233 369"[^>]*/><path d="M233 331V369"[^>]*/><circle cx="233" cy="368" r="2"[^>]*/></svg>$',
+            JET + "</svg>")
     return svg
+
+
+# One jet from the tap into the tumbler and what it does there. Everything is at the middle slot;
+# the page moves the group to the lit slot and puts the water line where the level is.
+JET = (
+    '<g class="slot"><g class="jet">'
+    '<defs><linearGradient id="jetfill" x1="0" y1="0" x2="0" y2="1">'
+    '<stop offset="0" stop-color="#E4FAFF"/><stop offset="1" stop-color="#76D3EC"/></linearGradient></defs>'
+    '<path class="stream" d="M230.6 331H235.4C235 345 234.3 358 233.9 369H232.1C231.7 358 231 345 230.6 331Z" fill="url(#jetfill)"/>'
+    '<path class="shine" d="M232 332C232 346 232.2 358 232.5 368" fill="none" stroke="#FFFFFF" stroke-opacity=".8" stroke-width=".9" stroke-linecap="round"/>'
+    '<line class="inflow" x1="233" y1="369" x2="233" y2="440" stroke="#9BE4F5" stroke-width="2.6" stroke-linecap="round" opacity=".9"/>'
+    '<g class="bubbles"><circle cx="229.5" cy="0" r="1.1"/><circle cx="236.5" cy="0" r="0.9"/><circle cx="233.5" cy="0" r="1.3"/></g>'
+    '<ellipse class="foam" cx="233" cy="440" rx="5" ry="1.5" fill="#EAFBFF"/>'
+    '<circle class="spray a" cx="233" cy="440" r="1" fill="#EAFBFF"/><circle class="spray b" cx="233" cy="440" r="0.8" fill="#EAFBFF"/>'
+    '</g></g>'
+)
 
 
 def scenes():
@@ -75,11 +116,24 @@ def scenes():
     return json.dumps(out, separators=(",", ":")).replace("<", "\\u003c")
 
 
+def mini():
+    """What the small screen draws that is a picture on the display: {theme: {name: data URI}} and the QR."""
+    out = {}
+    for theme in THEMES:
+        out[theme] = {
+            f.stem.split("-", 1)[1]: "data:image/webp;base64," + base64.b64encode(f.read_bytes()).decode()
+            for f in sorted((WEB / "art" / "mini").glob(f"{theme}-*.webp"))
+        }
+    out["qr"] = json.loads((WEB / "art" / "qr.json").read_text())["rows"]
+    return json.dumps(out, separators=(",", ":"))
+
+
 def assemble():
     page = (WEB / "src" / "index.html").read_text()
     for key, name in PARTS.items():
         page = fill(page, key, (WEB / "src" / name).read_text())
     page = fill(page, "SCENES", scenes())
+    page = fill(page, "MINI", mini())
     for key, name in ARTWORK.items():
         page = fill(page, key, base64.b64encode((WEB / name).read_bytes()).decode())
     return page

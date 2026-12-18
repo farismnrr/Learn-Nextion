@@ -75,18 +75,29 @@ void Nextion::readTheme() {
   light_ = false;
 }
 
-void Nextion::cmd(const String &command) {
+void Nextion::cmd(const char *command) {
   if (uploading_) return;
   port_.print(command);
   terminate();
 }
 
-void Nextion::text(const char *object, const String &value) {
-  cmd(String(object) + ".txt=\"" + value + "\"");
+void Nextion::text(const char *object, const char *value) {
+  if (uploading_) return;
+  port_.print(object);
+  port_.print(".txt=\"");
+  port_.print(value);
+  port_.print("\"");
+  terminate();
 }
 
 void Nextion::num(const char *attribute, long value) {
-  cmd(String(attribute) + "=" + value);
+  if (uploading_) return;
+  char digits[16];
+  snprintf(digits, sizeof(digits), "%ld", value);
+  port_.print(attribute);
+  port_.print("=");
+  port_.print(digits);
+  terminate();
 }
 
 int Nextion::pollButton() {

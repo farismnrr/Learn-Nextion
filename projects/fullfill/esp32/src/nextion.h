@@ -10,12 +10,14 @@ public:
   const String &model() const { return model_; }
   uint32_t baud() const { return baud_; }
 
-  void cmd(const String &command);
-  void text(const char *object, const String &value);
+  void cmd(const char *command);
+  void cmd(const String &command) { cmd(command.c_str()); }
+  void text(const char *object, const char *value);  // object.txt="value"; sent piece by piece, nothing is built on the heap
   void num(const char *attribute, long value);
   int pollButton();  // 0 = Tidak, 1 = Ya, 2 = theme switched, -1 = nothing
-  // Picture ID for the theme the display is in: light twins sit 45 IDs up.
-  int art(int darkId) const { return light_ ? darkId + 45 : darkId; }
+  // Picture ID for the theme the display is in: the light twins sit LIGHT_PICTURES IDs up.
+  static constexpr int LIGHT_PICTURES = 46;  // build_hmi.py: the number of dark pictures
+  int art(int darkId) const { return light_ ? darkId + LIGHT_PICTURES : darkId; }
 
   // TFT upload, fed with the file in order, in pieces of any size.
   bool startUpload(size_t size, uint32_t uploadBaud);

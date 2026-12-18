@@ -30,8 +30,7 @@ document.documentElement.dataset.theme=theme||(matchMedia('(prefers-color-scheme
 <section class="panel config" aria-label="Pengaturan transaksi">
 <div class="field"><span>Channel</span><div class="seg" role="group" aria-label="Channel">
 <button data-channel="panas" aria-pressed="false">Panas</button><button data-channel="normal" aria-pressed="true">Normal</button><button data-channel="dingin" aria-pressed="false">Dingin</button></div></div>
-<div class="field"><span>Target air</span><div class="seg" role="group" aria-label="Target air">
-<button data-target="300" aria-pressed="true">300 ml</button><button data-target="500" aria-pressed="false">500 ml</button><button data-target="750" aria-pressed="false">750 ml</button></div></div>
+<div class="field"><span>Tumbler</span><b class="big" id="tumbler">500 ml</b></div>
 <div class="field"><span>Harga</span><b class="big" id="price">Rp 2.000</b></div>
 <div class="field gateway"><span>Payment gateway</span><div><b class="big">Midtrans</b><em>QRIS</em></div></div>
 </section>
@@ -57,8 +56,6 @@ document.documentElement.dataset.theme=theme||(matchMedia('(prefers-color-scheme
 <div><dt>Air terbaca</dt><dd id="waterMl">—</dd></div>
 <div><dt>Valve / pump</dt><dd id="valve">—</dd></div>
 </dl>
-<div class="pwm"><span id="pwm">PWM 0 / 255</span><span id="pwmPct">0%</span></div>
-<div class="bar" role="meter" aria-label="Daya pompa" aria-valuemin="0" aria-valuemax="100"><i id="pwmBar"></i></div>
 <h3>Profil aliran</h3>
 <ul class="profiles" id="profiles"><li data-profile="NORMAL"><span>NORMAL</span><b>255</b></li><li data-profile="MEDIUM"><span>MEDIUM</span><b>227</b></li><li data-profile="SLOW"><span>SLOW</span><b>180</b></li></ul>
 </section>
@@ -104,5 +101,6 @@ document.documentElement.dataset.theme=theme||(matchMedia('(prefers-color-scheme
 </section>
 </main>
 <script type="application/json" id="scenes">{{SCENES}}</script>
+<script type="application/json" id="mini">{{MINI}}</script>
 <script>
 {{JS}}</script></body></html>

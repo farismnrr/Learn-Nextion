@@ -80,11 +80,11 @@ void test_the_simulated_transaction_runs_in_the_loop_and_is_logged() {
   auto press = [&](const char *target) { fake::request(fake::https, HTTP_POST, target, console); };
 
   press("/tx?cmd=start");
-  TEST_CONTAINS("TX Otorisasi transaksi · Pembayaran QRIS", logs());
+  TEST_CONTAINS("TX Otorisasi transaksi · Pindai QR untuk membayar", logs());
   loopAfter(7000);  // the customer pays
   TEST_CONTAINS("INFO TX Otorisasi transaksi · Pembayaran berhasil", logs());
   press("/tx?cmd=fault");
-  TEST_CONTAINS("ERROR TX Otorisasi transaksi · Gangguan dispenser", logs());
+  TEST_CONTAINS("ERROR TX Otorisasi transaksi · Terjadi gangguan pada dispenser", logs());
   press("/tx?cmd=end");
   loopAfter(3000);
   press("/tx?cmd=start");

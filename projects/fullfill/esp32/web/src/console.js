@@ -83,10 +83,13 @@ const rupiah=n=>'Rp '+n.toLocaleString('id-ID');
 // drawing get their own prefix, so the two never share a gradient.
 let layers=0;
 const prefixed=(svg,prefix)=>svg.replace(/(id="|url\(#)/g,'$1'+prefix);
+const colors=(layer,cls)=>{const e=layer.querySelectorAll(cls);return [e[0].getAttribute('fill'),e[1].getAttribute('fill')]};
 function mount(svg){
   const host=$('scene'), old=[...host.children], layer=document.createElement('div');
   layer.className='layer';
   layer.innerHTML=prefixed(svg,'s'+(++layers)+'-');   // our own artwork
+  // [off, on] of the lit-channel parts, as the drawing has them (the middle channel is lit in it)
+  layer.lit={label:colors(layer,'.ch-label'),led:colors(layer,'.ch-led'),dot:colors(layer,'.ch-dot')};
   host.append(layer);
   if(!old.length)return;   // the first scene has nothing to fade over
   layer.classList.add('enter');
@@ -94,21 +97,107 @@ function mount(svg){
   setTimeout(()=>old.forEach(o=>o.remove()),650);
 }
 
-// The water in the tumbler and on the small screen follows the readings, a second at a time.
+// The lit channel: its label, light and tap dot, the box around its slot, and the tumbler in it.
+const CHANNELS=['panas','normal','dingin'];
+function channel(layer,name){
+  const at=Math.max(0,CHANNELS.indexOf(name)), shift=at-1;
+  for(const [cls,key] of [['.ch-label','label'],['.ch-led','led'],['.ch-dot','dot']])
+    layer.querySelectorAll(cls).forEach((e,i)=>{e.style.fill=layer.lit[key][+(i===at)]});
+  layer.querySelectorAll('.ch-ring,.ch-box').forEach(e=>{e.style.transform=`translateX(${67*shift}px)`});
+  layer.querySelectorAll('.slot').forEach(e=>{e.style.transform=`translateX(${77.7*shift}px)`});   // 1.16 × 67: the cabinet is drawn at 1.16
+}
+
+/* ── the small screen: the display's, drawn from what the display is shown ─────── */
+const MINI=JSON.parse($('mini').textContent);
+const INK={
+  dark:{text:'#F5F7FA',muted:'#A7B0B7',green:'#40D99A',amber:'#E6BA6B',coral:'#E46D70',card:'#1B1F24',tile:'#20343D',yes:'#60D5EF',onYes:'#08090B'},
+  light:{text:'#152A3B',muted:'#526575',green:'#168457',amber:'#B7791F',coral:'#D04449',card:'#DFE8EE',tile:'#D2E7F1',yes:'#087EA4',onYes:'#FFFFFF'}};
+const esc=s=>s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const say=(x,y,size,fill,text,weight=400,anchor='start')=>text?`<text x="${x}" y="${y}" font-size="${size}" font-weight="${weight}" fill="${fill}" text-anchor="${anchor}">${esc(text)}</text>`:'';
+// the display breaks a heading at spaces, 17 characters to a line
+function wrapped(text,limit=17){
+  const out=[];let line='';
+  for(const word of text.split(' ').filter(Boolean)){
+    if(line&&line.length+1+word.length>limit){out.push(line);line=word}else line=line?line+' '+word:word;
+  }
+  return [...out,line].filter(Boolean);
+}
+function qr(rows){
+  const n=rows.length, size=(n+4)*7, x0=476+(284-size)/2, y0=84+(304-size)/2;
+  let s=`<rect x="${x0}" y="${y0}" width="${size}" height="${size}" rx="14" fill="#fff"/>`;
+  rows.forEach((row,y)=>{for(const m of row.matchAll(/1+/g))s+=`<rect x="${x0+(2+m.index)*7}" y="${y0+(2+y)*7}" width="${m[0].length*7}" height="7" fill="#0A1620"/>`});
+  return s;
+}
+function orb(percent,theme){
+  const top=348-224*percent/100, water=theme==='dark'?['#68D2EA','#2F9DBE']:['#3BAFD1','#0E7FA3'];
+  return `<image href="${MINI[theme].orb}" x="476" y="84" width="284" height="304"/>
+<defs><clipPath id="orbclip"><circle cx="622" cy="236" r="111"/></clipPath>
+<linearGradient id="orbwater" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${water[0]}"/><stop offset="1" stop-color="${water[1]}"/></linearGradient></defs>
+<g clip-path="url(#orbclip)"><rect x="510" y="${top}" width="224" height="${360-top}" fill="url(#orbwater)"/>
+<path d="M508 ${top}Q536 ${top-9} 564 ${top}T620 ${top}T676 ${top}T732 ${top}" fill="none" stroke="#D5F4FB" stroke-width="3"/></g>`;
+}
+function miniScreen(t,theme,now){
+  const m=MINI[theme], c=INK[theme], hhmm=now.toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit',hour12:false}).replace('.',':');
+  let s=`<image href="${m.bg}" width="800" height="480"/>`;
+  // wifi, as the display shows it (the console is reaching the board, so it is on)
+  s+=`<g fill="none" stroke="${c.muted}" stroke-width="3" stroke-linecap="round"><path d="M727 38Q741 26 755 38M732 44Q741 36 750 44"/><circle cx="741" cy="51" r="2" fill="${c.muted}"/></g>`;
+  if(t.art==='none'){   // ready: date, the big clock and the sentence
+    s+=say(48,131,27,c.muted,now.toLocaleDateString('id-ID',{weekday:'long',day:'numeric',month:'long',year:'numeric'}));
+    s+=say(43,246,108,c.text,hhmm,300);
+    s+=say(48,379,23,c.text,t.body);
+    s+=`<circle cx="664" cy="44" r="19" fill="${c.tile}"/>`+(theme==='dark'
+      ?`<circle cx="664" cy="44" r="5.5" fill="none" stroke="#60D5EF" stroke-width="2.5"/>`
+      :`<path d="M668 33a11 11 0 1 0 8 15a9 9 0 0 1-8-15z" fill="#087EA4"/>`);
+    return s;
+  }
+  s+=say(712,53,22,c.muted,hhmm,400,'end');
+  if(t.art==='fill'){
+    s+=orb(t.percent,theme)+say(48,131,27,c.muted,t.label)+say(43,246,108,c.text,t.percent+'%',300);
+    s+=`<rect x="48" y="285" width="392" height="8" rx="4" fill="${c.card}"/>`;
+    s+=`<rect x="48" y="285" width="${392*t.percent/100}" height="8" rx="4" fill="${t.percent<=50?c.coral:t.percent<=75?c.amber:c.green}"/>`;
+    return s+say(48,379,23,c.text,t.body)+say(48,408,23,c.muted,t.body2);
+  }
+  s+=t.art==='qr'?qr(MINI.qr):`<image href="${m[t.art]}" x="476" y="84" width="284" height="304"/>`;
+  const done=t.key==='remove';
+  s+=say(48,131,27,done?c.green:c.muted,t.label);
+  const head=t.key==='weigh_final'?[t.head.split(' ')[0],t.head.split(' ').slice(1).join(' ')]:wrapped(t.head);
+  head.forEach((line,i)=>{s+=say(48,209+58*i,48,c.text,line)});
+  if(t.value)s+=`<text x="43" y="246" font-size="91" font-weight="300" fill="${c.text}">${esc(t.value.split(' ')[0])}<tspan font-size="34"> ${esc(t.value.split(' ').slice(1).join(' '))}</tspan></text>`;
+  s+=say(48,287,23,c.muted,t.detail)+say(48,379,23,c.text,t.body)+say(48,408,23,c.muted,t.body2);
+  if(t.key==='pause'){   // Tidak / Ya, the display's two buttons
+    s+=`<rect x="48" y="343" width="174" height="65" rx="6" fill="${c.card}"/>`+say(135,386,27,c.text,'Tidak',400,'middle');
+    s+=`<rect x="238" y="343" width="202" height="65" rx="6" fill="${c.yes}"/>`+say(339,386,27,c.onYes,'Ya',700,'middle');
+  }
+  return s;
+}
+function screen(layer,t){
+  const theme=document.documentElement.dataset.theme, now=new Date();
+  const sig=[t.key,t.percent,t.body,t.body2,t.value,theme,now.getHours()*60+now.getMinutes()].join('|');
+  if(layer.sig===sig)return;
+  layer.sig=sig;
+  layer.querySelector('.mini').innerHTML=miniScreen(t,theme,now);   // our own pieces, texts escaped
+}
+
+// The water in the tumbler follows the readings, a second at a time, and the jet runs into it.
 const calm=matchMedia('(prefers-reduced-motion: reduce)');
 let shown=null, frame=0;
+const SURFACE=p=>467.08-73.32*p;   // the water line in the tumbler in the bay, for a level of 0 to 1
 function fillTo(p){
   const layer=$('scene').lastElementChild, rect=layer.querySelector('.lvl-rect');
   const height=94*p, y=-14-height;   // the inside of the tumbler is 94 high
   rect.setAttribute('y',y);rect.setAttribute('height',height);
   layer.querySelector('.lvl-wave').setAttribute('d',`M-15 ${y}Q-5 ${y-4} 2 ${y}T15 ${y}`);
-  layer.querySelector('.scr-pct').textContent=Math.round(100*p)+'%';
-  layer.querySelector('.scr-bar').setAttribute('width',344*p);
+  const jet=layer.querySelector('.jet');
+  if(jet){
+    const at=SURFACE(p);
+    jet.querySelector('.inflow').setAttribute('y2',at);
+    jet.querySelectorAll('.foam,.spray').forEach(e=>e.setAttribute('cy',at));
+    jet.querySelector('.bubbles').setAttribute('transform',`translate(0 ${at})`);
+  }
 }
 function pour(t){
   const layer=$('scene').lastElementChild;
   if(!layer.querySelector('.lvl-rect')){shown=null;return}
-  layer.querySelector('.scr-ml').textContent=`${t.water} / ${t.target} ml`;
   const to=t.water/t.target;   // only the pouring and paused scenes get here, and they have a target
   cancelAnimationFrame(frame);
   if(shown===null||calm.matches){shown=to;return fillTo(to)}
@@ -127,6 +216,9 @@ function showScene(t){
     mount(SCENES[theme][t.key]);
     sceneKey=key;shown=null;
   }
+  const layer=$('scene').lastElementChild;
+  channel(layer,t.channel);
+  screen(layer,t);
   $('scene').style.setProperty('--pwm',Math.max(t.pwm,60)/255);   // a slower pump, a slower stream
   pour(t);
 }
@@ -142,21 +234,18 @@ function transaction(t){
   $('price').textContent=rupiah(t.price);
   const idle=t.state===0;
   all('[data-channel]').forEach(b=>{b.setAttribute('aria-pressed',b.dataset.channel===t.channel);b.disabled=!idle});
-  all('[data-target]').forEach(b=>{b.setAttribute('aria-pressed',+b.dataset.target===t.target);b.disabled=!idle});
   $('ir').textContent=t.ir?'Terdeteksi':'Kosong';
   $('payment').textContent=t.payment;
   $('gross').textContent=t.gross+' g';
   $('waterMl').textContent=t.water+' ml';
   $('valve').textContent=t.valve;
   $('valve').classList.toggle('run',t.valve!=='STOP');
-  const percent=Math.round(100*t.pwm/255);
-  $('pwm').textContent=`PWM ${t.pwm} / 255`;
-  $('pwmPct').textContent=percent+'%';
-  $('pwmBar').style.width=percent+'%';
-  $('pwmBar').parentElement.setAttribute('aria-valuenow',percent);
   all('#profiles li').forEach(li=>{if(li.dataset.profile===t.valve)li.setAttribute('aria-current','true');else li.removeAttribute('aria-current')});
-  $('stTitle').textContent=t.title;
-  $('stText').textContent=t.text;
+  // what the display says: the last two of its label, heading and sentence (a screen with just one has no second)
+  const said=[t.label,t.head,t.body].filter(Boolean).slice(-2);
+  const [title,sentence]=[...said,'',''];
+  $('stTitle').textContent=title;
+  $('stText').textContent=sentence;
   for(const [id,label,cmd] of [['primary',t.action,t.command],['alt',t.alt,t.altCommand]]){
     $(id).hidden=!label;$(id).textContent=label;$(id).dataset.cmd=cmd;
   }
@@ -178,7 +267,6 @@ async function press(path){
 }
 all('[data-cmd]').forEach(b=>b.onclick=()=>press('/tx?cmd='+b.dataset.cmd));
 all('[data-channel]').forEach(b=>b.onclick=()=>press('/tx?channel='+b.dataset.channel));
-all('[data-target]').forEach(b=>b.onclick=()=>press('/tx?target='+b.dataset.target));
 
 /* ── log ───────────────────────────────────────────────────────────── */
 const two=n=>String(n).padStart(2,'0');
@@ -244,7 +332,7 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll()});
 /* ── updates ───────────────────────────────────────────────────────── */
 function lock(on){
   busy=on;
-  all('input[type=file],[data-cmd],[data-channel],[data-target]').forEach(e=>e.disabled=on);
+  all('input[type=file],[data-cmd],[data-channel]').forEach(e=>e.disabled=on);
   all('.upload').forEach(b=>b.disabled=on||!$(b.dataset.kind).files.length);
 }
 

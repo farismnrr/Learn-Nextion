@@ -8,7 +8,7 @@ order, component names, picture IDs and button events match what FullFIll_Teensy
 (branch prod_02_02_049) sends, so the firmware needs no change.
 
 Pages: 0 page_ready, 1 page_confirm, 2 page_form_ii, 3 page_form_iii,
-       4 page_from_iv (dispensing).
+       4 page_from_iv (dispensing), 5 page_pay (the QR code to pay; ESP32 only).
 
 The Teensy sends whole sentences. The txtMsg components only receive them (they
 sit under the background, hidden); a timer lays them out as the design's label,
@@ -58,10 +58,10 @@ PICTURES = {
     13: "art_wifi_down", 14: "art_weighing", 15: "art_complete", 16: "art_ready", 17: "px1",
     18: "wifi_off", 19: "wifi_on", 20: "art_quota", 21: "art_alert", 22: "art_pending",
     **{23 + i: f"fill_{i * 5:03d}" for i in range(21)},
-    44: "theme_toggle",
+    44: "theme_toggle", 45: "qr",
 }
-PIC_WEIGHING, PIC_FILL_0, PIC_TOGGLE = 14, 23, 44
-LIGHT = len(PICTURES)  # 45: offset from a dark picture to its light twin
+PIC_WEIGHING, PIC_FILL_0, PIC_TOGGLE, PIC_QR = 14, 23, 44, 45
+LIGHT = len(PICTURES)  # 46: offset from a dark picture to its light twin (the ESP32 firmware has it too: Nextion::LIGHT_PICTURES)
 PICTURES.update({i + LIGHT: f"light_{PICTURES[i]}" for i in range(LIGHT)})
 
 PROGRAM = """int sys0=0,sys1=0,sys2=0,light=0
@@ -343,6 +343,16 @@ def build() -> Project:
         'txtProgress.txt+="%"',
         *themed_lines([f"pFill.pic=pFill.pic+{LIGHT}", *bar_colors(1)], bar_colors(0)),
     ]))})
+
+    # ── 5: payment ───────────────────────────────────────────────────────
+    # The ESP32 writes the four texts after `page 5`; the QR is a placeholder (make_qr.py).
+    page = new_page("page_pay", sources=["txtPojokJamTgl"])
+    themed_picture(page, "pQR", 476, 84, 284, 304, PIC_QR, vscope=0)
+    text(page, "vLabel", 131, "label", MUTED)
+    text(page, "vHead", 209, "head", TEXT, h=116)
+    text(page, "vBody", 379, "body", TEXT)
+    text(page, "vBody2", 408, "body", MUTED)
+    header(page)
 
     # Set the theme on every page load, and keep following it for pictures the MCU sets afterwards.
     for page in p.pages:

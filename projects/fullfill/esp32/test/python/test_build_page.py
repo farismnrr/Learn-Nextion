@@ -60,6 +60,19 @@ class BuildPage(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "must appear once"):
             self.build()
 
+    def test_a_scene_missing_a_part_stops_the_build(self):
+        names = self.build()
+        self.assertEqual(names["_group_end"]("<g><g></g></g>tail", 0), len("<g><g></g></g>"))
+        with self.assertRaisesRegex(AssertionError, "unbalanced"):
+            names["_group_end"]("<g><g></g>", 0)
+
+    def test_the_small_screen_carries_the_qr_and_every_picture_it_draws(self):
+        self.build()
+        page = self.served()
+        for name in ("bg", "orb", "ready", "paused", "quota", "weighing", "complete", "alert", "pending"):
+            self.assertIn(f'"{name}":"data:image/webp;base64,', page)
+        self.assertIn('"qr":["', page)
+
 
 if __name__ == "__main__":
     unittest.main()
