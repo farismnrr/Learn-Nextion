@@ -97,13 +97,14 @@ builds without publishing.
 The release holds plain binaries (`fullfill-backend_linux_amd64`, `…_arm64`), `checksums.txt`, and the
 deploy files (`update.sh`, `fullfill-backend.service`, `Caddyfile`, `env.example`). Nothing to unpack.
 
-On the server, once: put the settings in `/etc/fullfill-backend.env` (copy `env.example`, `chmod 600`, without
-`REQUIRE_HTTPS=false`), install `fullfill-backend.service` into `/etc/systemd/system/` and add the `Caddyfile`
-block to Caddy. Then install, and later update, with:
+On the server, the first time: download `update.sh` and run it. It installs the binary and the systemd service,
+creates `/etc/fullfill-backend.env` from `env.example` and stops so you can fill in the keys
+(`sudo nano /etc/fullfill-backend.env`; leave `REQUIRE_HTTPS` out). Run it again and the service starts. Add the
+`Caddyfile` block to Caddy once.
 
 ```bash
-cd ~ && curl -fsSLO https://github.com/farismnrr/Learn-Nextion/releases/download/backend-v0.1.1/update.sh && chmod +x update.sh && sudo ./update.sh
+cd ~ && curl -fsSLO https://github.com/farismnrr/Learn-Nextion/releases/download/backend-v0.1.2/update.sh && chmod +x update.sh && sudo ./update.sh
 ```
 
-`update.sh` finds the newest backend release (or take a version: `sudo ./update.sh 0.1.1`), downloads the
-binary for the server's CPU, checks its SHA-256, swaps it in and restarts the service.
+Every later update is `cd ~ && sudo ./update.sh`: it finds the newest backend release (or take a version:
+`sudo ./update.sh 0.1.2`), checks the SHA-256, swaps the binary in and restarts the service.

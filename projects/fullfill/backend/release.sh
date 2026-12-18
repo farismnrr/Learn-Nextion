@@ -48,7 +48,7 @@ done
 cp .env.example dist/env.example
 cp deploy/fullfill-backend.service deploy/Caddyfile deploy/update.sh dist/
 chmod +x dist/update.sh
-(cd dist && sha256sum fullfill-backend_linux_* update.sh > checksums.txt)
+(cd dist && sha256sum fullfill-backend_linux_* update.sh fullfill-backend.service env.example Caddyfile > checksums.txt)
 ls -lh dist
 
 if (( dry )); then
