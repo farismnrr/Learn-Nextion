@@ -536,3 +536,182 @@ func TestReconcileExpiresWhatMidtransCannotBeAskedAboutAnyMore(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+// A restart in the middle of a sale must not forget who claimed what: a replay after the restart still
+// has to be recognised, and a closed case must stay closed.
+func TestEverythingAClaimNeedsSurvivesARestart(t *testing.T) {
+	r := newRig(t)
+	o := r.create(t)
+	r.fake.SetState(o.ID, "settlement")
+	if _, err := r.svc.Sync(ctx, o.ID); err != nil {
+		t.Fatal(err)
+	}
+	first, _, err := r.svc.Claim(o.ID, "claim-key-before")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.svc.Finish(o.ID, "interrupted"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.svc.Resolve(o.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := orders.OpenStore(r.dir, r.clock.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := midtrans.New(false, key).WithBaseURL(r.fake.URL)
+	again := orders.NewService(store, gw, 2000, 5*time.Minute, slog.New(slog.NewTextHandler(io.Discard, nil)), r.clock.now)
+
+	got, replayed, err := again.Claim(o.ID, "claim-key-before")
+	if err != nil || !replayed || !got.ClaimedAt.Equal(first.ClaimedAt) {
+		t.Fatalf("a claim asked again after a restart must still be recognised: %+v replayed=%v %v", got, replayed, err)
+	}
+	if _, _, err := again.Claim(o.ID, "another-key-xx"); !errors.Is(err, orders.ErrAlreadyClaimed) {
+		t.Fatalf("%v", err)
+	}
+	if done, err := again.Finish(o.ID, "interrupted"); err != nil || done.Result != "interrupted" {
+		t.Fatalf("the result survives: %+v %v", done, err)
+	}
+	if _, err := again.Finish(o.ID, "completed"); !errors.Is(err, orders.ErrAlreadyEnded) {
+		t.Fatalf("%v", err)
+	}
+	r.clock.add(time.Hour)
+	if n := len(again.NeedsAttention(time.Minute)); n != 0 {
+		t.Fatalf("a case a person closed stays closed after a restart: %d", n)
+	}
+}
+
+func TestManyRetriesFromOneDispenserMakeOneQR(t *testing.T) {
+	r := newRig(t)
+	const n = 20
+	ids := make(chan string, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if o, err := r.svc.Create(ctx, "d1"); err == nil {
+				ids <- o.ID
+			}
+		}()
+	}
+	wg.Wait()
+	close(ids)
+	seen := map[string]bool{}
+	for id := range ids {
+		seen[id] = true
+	}
+	if len(seen) != 1 || r.fake.Charges != 1 {
+		t.Fatalf("one dispenser, one open QR: %d distinct, %d charges at Midtrans", len(seen), r.fake.Charges)
+	}
+}
+
+// The webhook, the polling dispenser, a refund at Midtrans and the claim all land at the same time.
+// Whatever the order, the books must balance: either the claim won and nothing changes it any more, or
+// the refund came first and there is no claim.
+func TestClaimAgainstWebhookPollAndRefundAtTheSameTime(t *testing.T) {
+	for round := 0; round < 25; round++ {
+		r := newRig(t)
+		o := r.create(t)
+		r.fake.SetState(o.ID, "settlement")
+		if _, err := r.svc.Sync(ctx, o.ID); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		var wins int32
+		run := func(f func()) {
+			wg.Add(1)
+			go func() { defer wg.Done(); f() }()
+		}
+		for i := 0; i < 6; i++ {
+			i := i
+			run(func() {
+				if _, _, err := r.svc.Claim(o.ID, fmt.Sprintf("race-key-%04d", i)); err == nil {
+					atomic.AddInt32(&wins, 1)
+				}
+			})
+			run(func() { _, _ = r.svc.Sync(ctx, o.ID) })                              // the webhook
+			run(func() { r.clock.add(5 * time.Second); _, _ = r.svc.Get(ctx, o.ID) }) // the poll
+		}
+		run(func() { r.fake.SetState(o.ID, "refund") })
+		wg.Wait()
+		_, _ = r.svc.Sync(ctx, o.ID)
+		final, _ := r.svc.Get(ctx, o.ID)
+		switch {
+		case wins == 1 && final.Status == orders.Claimed:
+		case wins == 0 && final.Status == orders.Refunded:
+		default:
+			t.Fatalf("round %d: %d claims won and the order is %s", round, wins, final.Status)
+		}
+	}
+}
+
+func TestOnlyOneEndingIsEverRecorded(t *testing.T) {
+	r := newRig(t)
+	o := r.create(t)
+	r.fake.SetState(o.ID, "settlement")
+	if _, err := r.svc.Sync(ctx, o.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.svc.Claim(o.ID, "key-for-endings"); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	var ok, refused int32
+	for i := 0; i < 12; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			result := "completed"
+			if i%2 == 1 {
+				result = "interrupted"
+			}
+			if _, err := r.svc.Finish(o.ID, result); err == nil {
+				atomic.AddInt32(&ok, 1)
+			} else if errors.Is(err, orders.ErrAlreadyEnded) {
+				atomic.AddInt32(&refused, 1)
+			}
+		}(i)
+	}
+	wg.Wait()
+	got, _ := r.svc.Get(ctx, o.ID)
+	if got.Result == "" || ok+refused != 12 || ok < 6 {
+		t.Fatalf("the first word stays: result=%q ok=%d refused=%d", got.Result, ok, refused)
+	}
+	if got.Result == "completed" && refused != 6 || got.Result == "interrupted" && refused != 6 {
+		t.Fatalf("the six who said something else are refused: result=%q refused=%d", got.Result, refused)
+	}
+}
+
+// A cancel and a payment racing: an order never ends up both cancelled and claimable.
+func TestCancelAgainstPaymentNeverGivesWaterForACancelledOrder(t *testing.T) {
+	for round := 0; round < 25; round++ {
+		r := newRig(t)
+		o := r.create(t)
+		var wg sync.WaitGroup
+		var claimed int32
+		wg.Add(3)
+		go func() { defer wg.Done(); r.fake.SetState(o.ID, "settlement") }()
+		go func() { defer wg.Done(); _, _ = r.svc.Cancel(ctx, o.ID) }()
+		go func() {
+			defer wg.Done()
+			r.clock.add(5 * time.Second)
+			_, _ = r.svc.Get(ctx, o.ID)
+		}()
+		wg.Wait()
+		_, _ = r.svc.Sync(ctx, o.ID)
+		if _, _, err := r.svc.Claim(o.ID, "key-after-the-race"); err == nil {
+			claimed++
+		}
+		final, _ := r.svc.Get(ctx, o.ID)
+		tx, _ := r.fake.Tx(o.ID)
+		if claimed == 1 && tx.State != "settlement" {
+			t.Fatalf("round %d: water for an order Midtrans never settled (%s)", round, tx.State)
+		}
+		if final.Status == orders.Canceled && claimed == 1 {
+			t.Fatalf("round %d: cancelled and claimed", round)
+		}
+	}
+}

@@ -8,6 +8,7 @@
 //                key), report the fill. Prints ORDER, GRANTED, REPLAY, OTHER, DONE.
 //   crash-open   show the QR, then lose power. Leaves the order in the ledger file.
 //   crash-paid   show the QR, wait for the payment, then lose power before the claim.
+//   crash-claimed  the payment is used (claim granted), then power is lost before any water.
 //   recover      start again from the ledger file alone, as a board does after a power cut.
 //
 // The ledger file stands in for the board's flash: it is the only thing that survives a "power cut".
@@ -131,7 +132,13 @@ int main(int argc, char **argv) {
         c.claim();
       }
     }
-    if (claimed && c.claimState() == txsim::Payer::Claim::Granted) break;
+    if (claimed && c.claimState() == txsim::Payer::Claim::Granted) {
+      if (scenario == "crash-claimed") {
+        say("GRANTED");
+        _exit(0);
+      }
+      break;
+    }
     if (phase == txsim::Payer::Phase::Expired || phase == txsim::Payer::Phase::Failed) {
       say("ENDED %s", c.failure());
       return 1;

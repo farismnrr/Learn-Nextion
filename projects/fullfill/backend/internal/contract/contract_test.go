@@ -224,3 +224,34 @@ func TestAPaymentLostToAPowerCutIsFlaggedForARefund(t *testing.T) {
 		t.Fatalf("and the operator's report must list it: %v", list)
 	}
 }
+
+func TestAPaymentUsedBeforeAPowerCutIsReportedInterruptedAtTheNextBoot(t *testing.T) {
+	w := newWorld(t)
+	ledger := filepath.Join(t.TempDir(), "flash")
+	lines := w.run(ledger, "crash-claimed", w.payWhenShown)
+	id, ok := has(lines, "ORDER ")
+	if _, granted := has(lines, "GRANTED"); !ok || !granted {
+		t.Fatalf("the claim never went through: %v", lines)
+	}
+	if o := w.order(id); o["status"] != "claimed" || o["result"] != nil {
+		t.Fatalf("claimed, and nobody has said how it ended: %v", o)
+	}
+	after := w.run(ledger, "recover", nil)
+	flag := false
+	for _, l := range after {
+		flag = flag || (strings.HasPrefix(l, "LOG 2 ") && strings.Contains(l, "PERLU DICEK") && strings.Contains(l, id))
+	}
+	if !flag {
+		t.Fatalf("the board must say so in its log: %v", after)
+	}
+	if o := w.order(id); o["result"] != "interrupted" {
+		t.Fatalf("the server must be told: %v", o)
+	}
+	list := w.report()
+	if len(list) != 1 || list[0]["id"] != id || list[0]["reason"] != "interrupted" {
+		t.Fatalf("and the operator's report lists it: %v", list)
+	}
+	if _, err := os.Stat(ledger); err == nil {
+		t.Fatal("the record is gone once it has been reported")
+	}
+}

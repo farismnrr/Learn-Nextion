@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "payclient.h"
+#include "txsim.h"
 
 using pay::Client;
 using pay::Reply;
@@ -67,6 +68,7 @@ struct Rig : pay::Http, pay::Ledger {
   std::unique_ptr<Client> client;
   int keys = 0;
   bool pouredWithoutClaim = false;
+  std::vector<std::string> trace;   // every request that reached the board's HTTP layer, "METHOD path"
 
   // ── the model backend ──────────────────────────────────────────────────────
   void expire() {
@@ -130,6 +132,7 @@ struct Rig : pay::Http, pay::Ledger {
   Reply send(const char *method, const char *path, const char *body, const char *key) override {
     if (crashed) return {};  // the board is off
     const int n = ++requests;
+    trace.push_back(std::string(method) + " " + path);
     const bool mine = n == at;
     if (mine && fault == Fault::DropRequest) return {};
     if (mine && fault == Fault::ServerError) return {500, "{}"};
@@ -274,6 +277,107 @@ static void measure(int &requests, int &saves) {
   saves = r.saves;
 }
 
+// ── the real Machine on top of the real client ──────────────────────────────
+
+using txsim::Machine;
+using txsim::State;
+
+static void machineLog(int, const char *) {}
+
+// The machine, the client and the customer, all moving together: a tick of the machine and a step of the
+// network task every 50 ms, and the customer paying a QR that has been up for PAY_AT.
+static void advance(Rig &r, Machine &m, uint32_t ms) {
+  for (uint32_t passed = 0; passed < ms; passed += 50) {
+    r.now += 50;
+    r.client->step();
+    m.tick(r.now);
+    for (auto &kv : r.orders)
+      if (kv.second.status == "pending" && r.now - kv.second.born >= PAY_AT) kv.second.status = "paid";
+  }
+}
+static bool until(Rig &r, Machine &m, State s, uint32_t ms = 120000) {
+  for (uint32_t passed = 0; passed < ms && m.state() != s; passed += 50) advance(r, m, 50);
+  return m.state() == s;
+}
+static void startSale(Rig &r, Machine &m) {
+  rig = &r;
+  startClient(r);
+  m.attach(r.client.get());
+  TEST_ASSERT_TRUE(m.command("start", r.now));
+}
+
+void test_a_whole_sale_through_the_real_machine_and_client() {
+  Rig r;
+  Machine m(machineLog);
+  startSale(r, m);
+  TEST_ASSERT_TRUE(until(r, m, State::Dispensing));
+  TEST_ASSERT_EQUAL(1, (int)r.orders.size());
+  TEST_ASSERT_EQUAL_STRING("claimed", r.orders.begin()->second.status.c_str());   // never pours before the claim
+  TEST_ASSERT_TRUE(until(r, m, State::Reset));
+  advance(r, m, 6000);
+  const Order &o = r.orders.begin()->second;
+  TEST_ASSERT_EQUAL(1, o.claimWins);
+  TEST_ASSERT_EQUAL_STRING("completed", o.result.c_str());
+  TEST_ASSERT_EQUAL(pay::Record::None, r.flash.stage);
+  TEST_ASSERT_FALSE(flagged(r, o.id));
+}
+
+void test_a_fault_in_the_middle_of_the_pour_is_reported_as_interrupted() {
+  Rig r;
+  Machine m(machineLog);
+  startSale(r, m);
+  TEST_ASSERT_TRUE(until(r, m, State::Dispensing));
+  TEST_ASSERT_TRUE(m.command("fault", r.now));
+  advance(r, m, 3000);
+  TEST_ASSERT_EQUAL(State::DeviceError, m.state());
+  TEST_ASSERT_EQUAL_STRING("", r.orders.begin()->second.result.c_str());   // the fault screen is still up: not yet
+  TEST_ASSERT_TRUE(m.command("end", r.now));
+  advance(r, m, 8000);
+  const Order &o = r.orders.begin()->second;
+  TEST_ASSERT_EQUAL_STRING("claimed", o.status.c_str());
+  TEST_ASSERT_EQUAL_STRING("interrupted", o.result.c_str());   // so the operator's report lists it
+  TEST_ASSERT_EQUAL(1, o.claimWins);
+  TEST_ASSERT_EQUAL(pay::Record::None, r.flash.stage);
+}
+
+void test_a_customer_who_leaves_at_the_qr_cancels_it_and_nothing_is_used() {
+  Rig r;
+  Machine m(machineLog);
+  startSale(r, m);
+  advance(r, m, 1500);   // the QR is up, nobody has paid yet
+  TEST_ASSERT_EQUAL(State::Payment, m.state());
+  TEST_ASSERT_TRUE(m.command("cancel", r.now));
+  advance(r, m, 6000);
+  const Order &o = r.orders.begin()->second;
+  TEST_ASSERT_EQUAL_STRING("canceled", o.status.c_str());
+  TEST_ASSERT_EQUAL(0, o.claimWins);
+  TEST_ASSERT_EQUAL(pay::Record::None, r.flash.stage);
+}
+
+void test_a_claim_whose_reply_is_lost_still_pours_exactly_once() {
+  int claimAt = 0;
+  {
+    Rig clean;
+    Machine m(machineLog);
+    startSale(clean, m);
+    TEST_ASSERT_TRUE(until(clean, m, State::Reset));
+    for (size_t i = 0; i < clean.trace.size(); i++)
+      if (clean.trace[i].find("/claim") != std::string::npos) claimAt = static_cast<int>(i) + 1;
+  }
+  TEST_ASSERT_TRUE(claimAt > 0);
+  Rig r;
+  r.fault = Fault::DropReply;
+  r.at = claimAt;
+  Machine m(machineLog);
+  startSale(r, m);
+  TEST_ASSERT_TRUE(until(r, m, State::Dispensing));   // the retry with the same key was answered
+  TEST_ASSERT_TRUE(until(r, m, State::Reset));
+  advance(r, m, 6000);
+  const Order &o = r.orders.begin()->second;
+  TEST_ASSERT_EQUAL(1, o.claimWins);
+  TEST_ASSERT_EQUAL_STRING("completed", o.result.c_str());
+}
+
 void setUp() {}
 void tearDown() {}
 
@@ -331,5 +435,9 @@ int main(int, char **) {
   RUN_TEST(test_losing_power_before_a_ledger_write_leaves_nothing_in_limbo);
   RUN_TEST(test_losing_power_after_a_ledger_write_leaves_nothing_in_limbo);
   RUN_TEST(test_an_order_the_board_never_wrote_down_is_only_caught_by_the_server_report);
+  RUN_TEST(test_a_whole_sale_through_the_real_machine_and_client);
+  RUN_TEST(test_a_fault_in_the_middle_of_the_pour_is_reported_as_interrupted);
+  RUN_TEST(test_a_customer_who_leaves_at_the_qr_cancels_it_and_nothing_is_used);
+  RUN_TEST(test_a_claim_whose_reply_is_lost_still_pours_exactly_once);
   return UNITY_END();
 }

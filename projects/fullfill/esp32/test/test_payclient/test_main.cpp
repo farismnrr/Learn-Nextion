@@ -62,7 +62,7 @@ void tearDown() {}
 
 // Runs the network task for `ms`, a step every 100 ms.
 static void run(Client &c, uint32_t ms) {
-  for (uint32_t end = nowMs + ms; nowMs < end;) {
+  for (uint32_t passed = 0; passed < ms; passed += 100) {  // counted, so the clock may wrap in the middle
     nowMs += 100;
     c.step();
   }
@@ -651,6 +651,134 @@ void test_a_server_that_is_down_at_boot_is_tried_again_and_the_record_stays() {
   TEST_ASSERT_EQUAL(pay::Record::None, flash.held.stage);
 }
 
+void test_a_damaged_record_is_thrown_away_and_never_sent_anywhere() {
+  struct Case { uint8_t stage; const char *id, *key; };
+  const Case bad[] = {
+      {9, "ff-old", ""},                       // a stage this code never writes
+      {pay::Record::Open, "ff/../x", ""},      // an id that is not an id
+      {pay::Record::Open, "ff old", ""},
+      {pay::Record::Claiming, "ff-old", ""},   // a claim without its key cannot be replayed
+      {pay::Record::Claiming, "ff-old", "key with space"},
+      {pay::Record::Open, "", ""},
+  };
+  for (const Case &b : bad) {
+    FakeHttp h;
+    MemLedger flash;
+    flash.put(b.id, b.stage, b.key);
+    flash.held.stage = b.stage;
+    logs.clear();
+    Client c(h, clockNow, logTo, nextKey);
+    c.useLedger(&flash);
+    run(c, 300);
+    TEST_ASSERT_EQUAL_MESSAGE(0, (int)h.asked.size(), b.id);   // nothing was asked of the server
+    TEST_ASSERT_EQUAL_MESSAGE(pay::Record::None, flash.held.stage, b.id);   // and it does not come back at every boot
+    if (*b.id) TEST_ASSERT_TRUE_MESSAGE(logged("rusak"), b.id);
+  }
+}
+
+// millis() wraps after 49.7 days and a dispenser runs for weeks: nothing may depend on the clock
+// being small. Every walk below starts a few seconds before the wrap.
+// "Do it now" must mean now, not the number 0: after 24.8 days the clock is above 2^31, and a deadline of
+// 0 then looks like it is far in the future. This used to stop every payment on a machine that had been
+// on for that long.
+void test_a_machine_that_has_been_on_for_weeks_still_starts_a_payment() {
+  for (uint32_t uptime : {0x7FFFFF00u, 0x80000000u, 0x90000000u, 0xF0000000u}) {
+    nowMs = uptime;
+    FakeHttp h;
+    MemLedger flash;
+    flash.put("ff-old", pay::Record::Open);
+    h.answers.push_back({200, "{}"});   // the leftover QR is withdrawn
+    Client c(h, clockNow, logTo, nextKey);
+    c.useLedger(&flash);
+    waiting(c, h);                      // the new customer's QR
+    TEST_ASSERT_EQUAL_STRING("POST /v1/orders/ff-old/cancel", h.asked[0].c_str());
+    h.fallback = {200, state("paid")};
+    run(c, 2200);
+    TEST_ASSERT_EQUAL(Phase::Paid, c.phase());
+    c.claim();
+    run(c, 300);
+    TEST_ASSERT_EQUAL(Claim::Granted, c.claimState());
+    c.finish(true);
+    run(c, 300);
+    TEST_ASSERT_EQUAL(1, h.count("POST /v1/orders/ff-1/finish"));
+    c.begin();                          // and a customer who leaves is cancelled
+    h.fallback = {201, created("ff-2")};
+    run(c, 300);
+    c.cancel();
+    run(c, 300);
+    TEST_ASSERT_EQUAL(1, h.count("POST /v1/orders/ff-2/cancel"));
+  }
+}
+
+void test_a_whole_sale_across_the_millis_rollover() {
+  nowMs = 0xFFFFFFFFu - 2000;
+  FakeHttp h;
+  MemLedger flash;
+  Client c(h, clockNow, logTo, nextKey);
+  c.useLedger(&flash);
+  waiting(c, h);
+  TEST_ASSERT_TRUE(c.secondsLeft() >= 299);
+  h.fallback = {200, state("pending", 296)};
+  run(c, 2500);   // the clock wraps in the middle of this
+  TEST_ASSERT_TRUE(nowMs < 0x80000000u);
+  TEST_ASSERT_EQUAL(Phase::Waiting, c.phase());
+  TEST_ASSERT_TRUE(c.secondsLeft() >= 290 && c.secondsLeft() <= 300);   // not 0, not 4 million
+  h.fallback = {200, state("paid")};
+  run(c, 2200);
+  TEST_ASSERT_EQUAL(Phase::Paid, c.phase());
+  h.answers.push_back({200, "{}"});
+  c.claim();
+  run(c, 300);
+  TEST_ASSERT_EQUAL(Claim::Granted, c.claimState());
+  h.answers.push_back({200, "{}"});
+  c.finish(true);
+  run(c, 300);
+  TEST_ASSERT_EQUAL(1, h.count("POST /v1/orders/ff-1/finish"));
+  TEST_ASSERT_EQUAL(pay::Record::None, flash.held.stage);
+}
+
+void test_an_unanswered_qr_expires_on_time_even_when_its_deadline_is_past_the_rollover() {
+  nowMs = 0xFFFFFFFFu - 100000;   // the 300 s of the QR run out well after the wrap
+  FakeHttp h;
+  Client c(h, clockNow, logTo, nextKey);
+  waiting(c, h);
+  h.fallback = {-1, ""};
+  run(c, 200000);
+  TEST_ASSERT_EQUAL(Phase::Waiting, c.phase());   // 200 s in: still alive
+  run(c, 105000);
+  TEST_ASSERT_EQUAL(Phase::Waiting, c.phase());   // 305 s: inside the grace
+  run(c, 10000);
+  TEST_ASSERT_EQUAL(Phase::Expired, c.phase());
+}
+
+void test_a_retry_that_waits_across_the_rollover_is_not_forgotten() {
+  nowMs = 0xFFFFFFFFu - 500;
+  FakeHttp h;
+  h.answers.push_back({-1, ""});   // the first create gets no answer, the retry is 1.5 s away
+  h.answers.push_back({201, created()});
+  Client c(h, clockNow, logTo, nextKey);
+  c.begin();
+  run(c, 4000);
+  TEST_ASSERT_EQUAL(Phase::Waiting, c.phase());
+}
+
+void test_a_withdrawn_qr_leaves_nothing_in_the_flash_but_a_paid_one_stays_flagged() {
+  struct Case { int answer; bool kept; };
+  for (const Case &k : {Case{200, false}, Case{404, false}, Case{409, true}}) {
+    FakeHttp h;
+    MemLedger flash;
+    Client c(h, clockNow, logTo, nextKey);
+    c.useLedger(&flash);
+    waiting(c, h);
+    TEST_ASSERT_EQUAL(pay::Record::Open, flash.held.stage);
+    h.answers.push_back({k.answer, "{}"});
+    c.cancel();
+    run(c, 300);
+    TEST_ASSERT_EQUAL_MESSAGE(1, h.count("POST /v1/orders/ff-1/cancel"), "asked once");
+    TEST_ASSERT_EQUAL_MESSAGE(k.kept ? pay::Record::Open : pay::Record::None, flash.held.stage, std::to_string(k.answer).c_str());
+  }
+}
+
 void test_an_empty_or_odd_record_is_ignored() {
   FakeHttp h;
   MemLedger flash;
@@ -921,6 +1049,12 @@ int main() {
   RUN_TEST(test_after_a_reboot_a_claim_that_never_went_through_is_only_noted);
   RUN_TEST(test_after_a_reboot_a_fill_cut_short_is_reported_interrupted);
   RUN_TEST(test_a_server_that_is_down_at_boot_is_tried_again_and_the_record_stays);
+  RUN_TEST(test_a_damaged_record_is_thrown_away_and_never_sent_anywhere);
+  RUN_TEST(test_a_machine_that_has_been_on_for_weeks_still_starts_a_payment);
+  RUN_TEST(test_a_whole_sale_across_the_millis_rollover);
+  RUN_TEST(test_an_unanswered_qr_expires_on_time_even_when_its_deadline_is_past_the_rollover);
+  RUN_TEST(test_a_retry_that_waits_across_the_rollover_is_not_forgotten);
+  RUN_TEST(test_a_withdrawn_qr_leaves_nothing_in_the_flash_but_a_paid_one_stays_flagged);
   RUN_TEST(test_an_empty_or_odd_record_is_ignored);
   RUN_TEST(test_the_end_of_a_fill_is_reported_with_its_result);
   RUN_TEST(test_a_report_that_does_not_get_through_is_repeated_then_left_to_the_next_boot);

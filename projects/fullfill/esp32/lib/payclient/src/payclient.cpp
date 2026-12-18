@@ -63,7 +63,7 @@ void Client::begin() {
   wantCreate_ = true;
   wantCancel_ = wantClaim_ = claiming_ = false;
   attempts_ = misses_ = 0;
-  nextAt_ = 0;
+  nextAt_ = clock_();  // "now", never 0: a clock past 2^31 would take 0 for the far future
   id_.clear();
   amount_ = 0;
   serial_ = 0;
@@ -118,7 +118,7 @@ void Client::cancel() {
     orphan_ = id_;
     wantCancel_ = true;
     cancelTries_ = 0;
-    cancelAt_ = 0;
+    cancelAt_ = clock_();
   }
   phase_ = Phase::Idle;
   id_.clear();
@@ -134,7 +134,7 @@ void Client::claim() {
   claim_ = Claim::Pending;
   newKey_(claimKey_, sizeof(claimKey_));
   claimSaved_ = false;
-  nextAt_ = 0;
+  nextAt_ = clock_();
 }
 
 txsim::Payer::Claim Client::claimState() {
@@ -352,12 +352,27 @@ void Client::forget(const std::string &id) {
   ledger_->clear();
 }
 
+// Flash can hold anything after a bad write. A record is used only if it looks like one this code wrote:
+// a known stage, and an id and key that are safe to put in a URL and a header.
+static bool plain(const char *s, bool mayBeEmpty) {
+  if (!*s) return mayBeEmpty;
+  for (; *s; s++)
+    if (!((*s >= '0' && *s <= '9') || (*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') || *s == '-' || *s == '_' || *s == '.')) return false;
+  return true;
+}
+
 void Client::useLedger(Ledger *ledger) {
   ledger_ = ledger;
   Record found;
-  if (!ledger_ || !ledger_->load(found) || found.stage == Record::None || !*found.id) return;
+  if (!ledger_ || !ledger_->load(found) || found.stage == Record::None) return;
+  if (found.stage > Record::Claimed || !plain(found.id, false) || !plain(found.key, found.stage != Record::Claiming)) {
+    note(2, "Catatan di flash rusak, dibuang");  // nothing can be done with it, and it must not block the next boot
+    ledger_->clear();
+    return;
+  }
   left_ = found;
   recovering_ = true;
+  recoverAt_ = clock_();
   ledgerId_ = found.id;
 }
 
@@ -411,7 +426,7 @@ void Client::finish(bool completed) {
   wantFinish_ = true;
   finishResult_ = completed ? "completed" : "interrupted";
   finishTries_ = 0;
-  finishAt_ = 0;
+  finishAt_ = clock_();
 }
 
 void Client::finishOrder(uint32_t now) {
@@ -444,14 +459,19 @@ void Client::finishOrder(uint32_t now) {
 void Client::cancelOrder(const std::string &id, const char *why) {
   const Reply r = http_.send("POST", ("/v1/orders/" + id + "/cancel").c_str(), nullptr, nullptr);
   const bool answered = r.status >= 0 && r.status != 429 && r.status < 500;
-  std::lock_guard<std::mutex> g(lock_);
-  if (answered) {
-    if (orphan_ == id) wantCancel_ = false;
-    note(r.status == 200 ? 0 : 1, std::string("QR ") + why + ": order " + id + " (" + std::to_string(r.status) + ")");
-  } else if (orphan_ == id) {
-    cancelAt_ = clock_() + 2000;
-    if (++cancelTries_ >= 5) wantCancel_ = false;  // the QR runs out by itself in the end
+  {
+    std::lock_guard<std::mutex> g(lock_);
+    if (answered) {
+      if (orphan_ == id) wantCancel_ = false;
+      note(r.status == 200 ? 0 : 1, std::string("QR ") + why + ": order " + id + " (" + std::to_string(r.status) + ")");
+    } else if (orphan_ == id) {
+      cancelAt_ = clock_() + 2000;
+      if (++cancelTries_ >= 5) wantCancel_ = false;  // the QR runs out by itself in the end
+    }
   }
+  // Withdrawn (or unknown): nothing left to tidy up after a power cut. A 409 means it was paid in the
+  // meantime, and then the record stays so that the next boot flags it for a refund.
+  if (r.status == 200 || r.status == 404) forget(id);
 }
 
 }  // namespace pay
