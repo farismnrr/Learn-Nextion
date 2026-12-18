@@ -247,9 +247,21 @@ def old_pose(svg):
     return lean, elbow, (float(wx), float(wy)), prop.group(1) if prop else ""
 
 
-def redraw(svg):
+# Where the design's hand hovers a little above its target, in scene units (the hand has to touch the sensor).
+# She steps closer by STEP (the lean moves with her) and the hand covers the lit round (the touch spot) on the front of the slot.
+NUDGE = {"05-ready_fill.svg": (-46.0, -44.0), "03-place.svg": (-40.0, 0.0), "08-remove.svg": (-70.0, 0.0)}
+STEP = {"05-ready_fill.svg": -30.0, "03-place.svg": -40.0, "08-remove.svg": -50.0}
+# Scenes where the tumbler is in her hand: it moves with the hand to the slot.
+CARRIES = ("03-place.svg", "08-remove.svg")
+
+
+def redraw(svg, nudge=(0.0, 0.0), step=0.0, carries=False):
     start, body, opener, rest = split_person(svg)
     lean, elbow0, wrist, prop = old_pose(svg)
+    wrist = (wrist[0] + nudge[0], wrist[1] + nudge[1])
+    if carries and prop:
+        prop = f'<g transform="translate({nudge[0]:.1f} {nudge[1]:.1f})">{prop}</g>'
+    lean = (lean[0] + step, lean[1], lean[2])
     children = re.findall(r"<(?:path|circle|ellipse|rect)\b[^>]*/>", body)
     # children: 15 face, 16 cheek shade, 17 blush, 18 brow, 19-23 eye, 24-28 nose and mouth, 29- hair, ear, earring
     face = face_skin() + "".join(children[16:24]) + face_features() + "".join(children[29:])
@@ -280,7 +292,7 @@ def main(out):
     for theme in ("dark", "light"):
         (out / theme).mkdir(parents=True, exist_ok=True)
         for source in sorted((ART / "source" / theme).glob("*.svg")):
-            (out / theme / source.name).write_text(redraw(source.read_text()))
+            (out / theme / source.name).write_text(redraw(source.read_text(), NUDGE.get(source.name, (0.0, 0.0)), STEP.get(source.name, 0.0), source.name in CARRIES))
 
 
 if __name__ == "__main__":

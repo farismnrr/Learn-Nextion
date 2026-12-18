@@ -46,6 +46,9 @@ def _group_end(svg, start):
     raise AssertionError("unbalanced <g>")
 
 
+AT_THE_MACHINE = ("place", "weigh_initial", "ready_fill", "dispensing", "weigh_final", "remove", "pause", "device_error")
+
+
 def tag(svg, key):
     """Prepares a scene for the page: marks the parts the page moves and sets the tumbler's figures.
 
@@ -64,15 +67,32 @@ def tag(svg, key):
     for i, x in enumerate((183, 250, 317)):
         put(rf'<text (x="{x}" y="181")', rf'<text class="ch-label" data-i="{i}" \1')
         put(rf'<circle (cx="{x}" cy="213" r="3.1")', rf'<circle class="ch-led" data-i="{i}" \1')
-    for i, x in enumerate((164, 231, 298)):
-        put(rf'<circle (cx="{x}" cy="276" r="2.6")', rf'<circle class="ch-dot" data-i="{i}" \1')
+    for x in (164, 231, 298):   # there is no light by the taps on the real one
+        put(rf'<circle cx="{x}" cy="276" r="2\.6"[^>]*/>', "")
     put(r'<circle (cx="250" cy="213" r="6")', r'<circle class="ch-ring" \1')
-    put(r'<rect (x="221" y="259" width="58" height="154" rx="7")', r'<rect class="ch-box" \1', count=2)
-    # the tumbler in the bay moves with the lit slot
-    m = re.search(r'<g transform="translate\(233 478\) scale\(0.78\)">', svg)
-    if m:
-        end = _group_end(svg, m.start())
-        svg = svg[:m.start()] + '<g class="slot">' + svg[m.start():end] + "</g>" + svg[end:]
+    # no box around the lit slot (it reads as part of the machine): the light and the tap say which it is
+    put(r'<rect x="221" y="259" width="58" height="154" rx="7"[^>]*/>', "", count=2)
+    # (the tumbler in the bay is part of her pose, so it moves with her to the lit slot)
+
+    # The real dispenser (photo): no push buttons under the labels, the touch spot is the light in the
+    # round on the front; in the bay a black square with the contactless sign sits under each tap,
+    # on a cream back wall.
+    for x in (183, 250, 317):
+        put(rf'<circle cx="{x}" cy="194" r="8\.3"[^>]*/><circle cx="{x}" cy="194" r="4\.6"[^>]*/>', "")
+    # halfway between the tap's foot (y 276) and the top of the tumbler's pad (y 396)
+    cy = 336
+    for x, c in zip((200, 267, 334), (183, 250, 317)):
+        put(rf'<ellipse cx="{x}" cy="281" rx="8" ry="6\.2"[^>]*/><path d="M{x - 4} 279q4-3 8 0m-7 3q3-2 6 0m-4 3h1"[^>]*/>',
+            f'<rect class="sensor" x="{c - 11}" y="{cy - 9}" width="22" height="18" rx="3.5" fill="#0A0E12"/>'
+            f'<path d="M{c - 7} {cy + 4}V{cy - 4}L{c - 3} {cy + 4}V{cy - 4}M{c} {cy - 2.4}q2.6 2.4 0 4.8M{c + 2.2} {cy - 4.4}q4.4 4.4 0 8.8M{c + 4.4} {cy - 6.4}q6.2 6.4 0 12.8"'
+            f' fill="none" stroke="#fff" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>')
+    put(r'(<linearGradient id="cab-bay"[^>]*>)<stop offset="0%" stop-color="#070B10" stop-opacity="1"/><stop offset="100%" stop-color="#17242D" stop-opacity="1"/>',
+        r'\1<stop offset="0%" stop-color="#F7EBDD" stop-opacity="1"/><stop offset="100%" stop-color="#E6D2BD" stop-opacity="1"/>')
+
+    # She stands in front of the lit slot, so her hand reaches the right sensor and the tumbler she
+    # puts in or takes out is that slot's. (Before and after the visit she stays where she was drawn.)
+    if key in AT_THE_MACHINE:
+        put(r'<g id="person">', '<g id="person" class="slot">')
 
     # The small screen is the display's: the page draws it (console.js), from the same snapshot the
     # display is driven by. The design's own drawing of it is dropped.

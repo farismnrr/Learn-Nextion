@@ -333,11 +333,24 @@ test('the channel that is chosen is lit, and the tumbler and the jet stand in it
   assert.equal((await lit()).filter(c => c !== off).length, 1);   // exactly one light is on
   assert.notEqual((await lit())[0], off);                          // and it is the first (panas)
   assert.equal(await page.$eval('.slot', e => e.style.transform), 'translateX(-77.7px)');
-  assert.equal(await page.$eval('.ch-box', e => e.style.transform), 'translateX(-67px)');
+  assert.equal(await page.$eval('.ch-ring', e => e.style.transform), 'translateX(-67px)');
+  assert.equal(await page.locator('.ch-box').count(), 0);   // no box around the lit slot
   await show(page, pouring(30, { channel: 'dingin' }));
   assert.equal(await page.$eval('.slot', e => e.style.transform), 'translateX(77.7px)');
   assert.notEqual((await lit())[2], off);
   assert.equal((await page.$$eval('.ch-label', l => l.map(e => e.style.fill))).filter(Boolean).length, 3);
+});
+
+test('she stands at the lit slot while she is at the machine, so her hand and tumbler are in it', async () => {
+  const page = await open();
+  const shift = () => page.$eval('#scene .layer:last-child g[id$="person"]', e => e.style.transform);
+  await show(page, state(5, { art: 'quota', channel: 'panas', head: 'Siap mengisi' }));
+  await settled(page);
+  assert.equal(await shift(), 'translateX(-77.7px)');
+  await show(page, state(8, { key: 'remove', art: 'complete', channel: 'dingin', head: '' }));
+  assert.equal(await shift(), 'translateX(77.7px)');
+  await show(page, state(0, { channel: 'dingin' }));                 // away from the machine she stays where she was drawn
+  assert.equal(await page.locator('#scene .layer:last-child g[id$="person"].slot').count(), 0);
 });
 
 test('the small screen draws what the Nextion shows', async () => {

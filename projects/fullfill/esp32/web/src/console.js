@@ -89,7 +89,7 @@ function mount(svg){
   layer.className='layer';
   layer.innerHTML=prefixed(svg,'s'+(++layers)+'-');   // our own artwork
   // [off, on] of the lit-channel parts, as the drawing has them (the middle channel is lit in it)
-  layer.lit={label:colors(layer,'.ch-label'),led:colors(layer,'.ch-led'),dot:colors(layer,'.ch-dot')};
+  layer.lit={label:colors(layer,'.ch-label'),led:colors(layer,'.ch-led')};
   host.append(layer);
   if(!old.length)return;   // the first scene has nothing to fade over
   layer.classList.add('enter');
@@ -101,9 +101,9 @@ function mount(svg){
 const CHANNELS=['panas','normal','dingin'];
 function channel(layer,name){
   const at=Math.max(0,CHANNELS.indexOf(name)), shift=at-1;
-  for(const [cls,key] of [['.ch-label','label'],['.ch-led','led'],['.ch-dot','dot']])
+  for(const [cls,key] of [['.ch-label','label'],['.ch-led','led']])
     layer.querySelectorAll(cls).forEach((e,i)=>{e.style.fill=layer.lit[key][+(i===at)]});
-  layer.querySelectorAll('.ch-ring,.ch-box').forEach(e=>{e.style.transform=`translateX(${67*shift}px)`});
+  layer.querySelectorAll('.ch-ring').forEach(e=>{e.style.transform=`translateX(${67*shift}px)`});
   layer.querySelectorAll('.slot').forEach(e=>{e.style.transform=`translateX(${77.7*shift}px)`});   // 1.16 × 67: the cabinet is drawn at 1.16
 }
 

@@ -72,7 +72,7 @@ h3{font-size:15px;font-weight:500;color:var(--muted)}
 .layer.enter{opacity:0}
 .scene svg{display:block;width:100%;height:auto;border-radius:8px}
 .slot{transition:transform .55s ease}
-.ch-ring,.ch-box{transition:transform .55s ease}
+.ch-ring{transition:transform .55s ease}
 .ch-label,.ch-led,.ch-dot{transition:fill .4s}
 .mini{font-family:Lato,"Segoe UI",system-ui,sans-serif}
 /* the jet: it grows out of the tap, thins and wavers as it falls, and the air it carries rises in the tumbler */
@@ -91,7 +91,7 @@ h3{font-size:15px;font-weight:500;color:var(--muted)}
 @keyframes rise{0%{transform:translateY(24px);opacity:0}20%{opacity:.8}100%{transform:translateY(-4px);opacity:0}}
 @keyframes spray{0%{transform:translate(0,0);opacity:0}15%{opacity:.9}100%{transform:translate(var(--dx,0),-9px);opacity:0}}
 @media(prefers-reduced-motion:reduce){
-.layer,.slot,.ch-ring,.ch-box,.ch-label,.ch-led,.ch-dot{transition:none}
+.layer,.slot,.ch-ring,.ch-label,.ch-led,.ch-dot{transition:none}
 .scene .stream,.scene .shine,.scene .inflow,.scene .foam{animation:none}
 .scene .bubbles,.scene .spray{display:none}
 }
