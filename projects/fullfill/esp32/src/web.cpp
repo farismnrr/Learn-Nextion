@@ -167,16 +167,22 @@ esp_err_t handleQr(httpd_req_t *req) {
   if (!authed(req)) return ESP_OK;
   static qr::Code code;  // the server has one task: one request at a time
   uint32_t id = 0;
+  std::string url;
   {
     std::lock_guard<std::mutex> lock(deviceLock);
-    if (transaction->qr(code)) id = transaction->snapshot().qrSerial;
+    if (transaction->qr(code)) {
+      id = transaction->snapshot().qrSerial;
+      url = transaction->qrUrl();
+    }
   }
   httpd_resp_set_status(req, "200 OK");
   httpd_resp_set_type(req, "application/json");
   httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
-  Out<48> head;
+  Out<320> head;
   head.raw("{\"id\":");
   head.number(id);
+  head.raw(",\"url\":");
+  head.quoted(url.c_str());
   head.raw(",\"rows\":[");
   if (httpd_resp_send_chunk(req, head.c_str(), head.size()) != ESP_OK) return ESP_FAIL;
   const int n = id ? code.size() : 0;

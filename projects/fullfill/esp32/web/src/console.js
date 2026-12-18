@@ -109,7 +109,7 @@ function channel(layer,name){
 
 /* ── the small screen: the display's, drawn from what the display is shown ─────── */
 const MINI=JSON.parse($('mini').textContent);
-let live={id:0,rows:[]};   // the real payment code, once the board has made it
+let live={id:0,url:'',rows:[]};   // the real payment code, once the board has made it
 const INK={
   dark:{text:'#F5F7FA',muted:'#A7B0B7',green:'#40D99A',amber:'#E6BA6B',coral:'#E46D70',card:'#1B1F24',tile:'#20343D',yes:'#60D5EF',onYes:'#08090B'},
   light:{text:'#152A3B',muted:'#526575',green:'#168457',amber:'#B7791F',coral:'#D04449',card:'#DFE8EE',tile:'#D2E7F1',yes:'#087EA4',onYes:'#FFFFFF'}};
@@ -240,6 +240,9 @@ function transaction(t){
   all('[data-channel]').forEach(b=>{b.setAttribute('aria-pressed',b.dataset.channel===t.channel);b.disabled=!idle});
   $('ir').textContent=t.ir?'Terdeteksi':'Kosong';
   $('payment').textContent=t.payment;
+  // while a real payment waits: the picture's address, which Midtrans' sandbox simulator asks for
+  const address=t.sim===false&&t.state===1&&live.id===t.qrid?live.url:'';
+  $('qrUrl').value=address;$('qrUrlBox').hidden=!address;
   $('gross').textContent=t.gross+' g';
   $('waterMl').textContent=t.water+' ml';
   $('valve').textContent=t.valve;
@@ -264,7 +267,7 @@ async function liveCode(t){
   asking=t.qrid;
   try{
     live=await get('/qr');
-    showScene(last);
+    transaction(last);
   }catch(e){}
   asking=0;
 }
@@ -281,6 +284,7 @@ async function press(path){
   }catch(e){}
   poll();
 }
+$('qrUrl').onclick=e=>e.target.select();   // one click, then copy
 all('[data-cmd]').forEach(b=>b.onclick=()=>press('/tx?cmd='+b.dataset.cmd));
 all('[data-channel]').forEach(b=>b.onclick=()=>press('/tx?channel='+b.dataset.channel));
 

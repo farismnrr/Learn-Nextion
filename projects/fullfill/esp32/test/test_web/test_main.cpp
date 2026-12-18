@@ -206,6 +206,7 @@ struct WebPayer : txsim::Payer {
   int amount() override { return 2000; }
   uint16_t qrSerial() override { return serial; }
   bool qr(qr::Code &out) override { return serial && qr::encode("hello", 5, out); }
+  std::string qrUrl() override { return "https://pay.example/qr/ff-1.png"; }
   void cancel() override {}
   void claim() override {}
   Claim claimState() override { return Claim::None; }
@@ -213,17 +214,17 @@ struct WebPayer : txsim::Payer {
 };
 
 void test_the_payment_qr_is_handed_out_as_rows() {
-  TEST_CONTAINS("{\"id\":0,\"rows\":[]}", get("/qr").response);  // nothing to pay yet
+  TEST_CONTAINS("{\"id\":0,\"url\":\"\",\"rows\":[]}", get("/qr").response);  // nothing to pay yet
   WebPayer payer;
   simulation().attach(&payer);
-  TEST_CONTAINS("{\"id\":0,\"rows\":[]}", get("/qr").response);  // a server, but no order yet
+  TEST_CONTAINS("{\"id\":0,\"url\":\"\",\"rows\":[]}", get("/qr").response);  // a server, but no order yet
   payer.serial = 9;
   const fake::Exchange x = get("/qr");
   TEST_ASSERT_EQUAL_STRING("application/json", x.type.c_str());
-  TEST_CONTAINS("{\"id\":9,\"rows\":[\"1111111", x.response);  // the top left finder pattern
+  TEST_CONTAINS("{\"id\":9,\"url\":\"https://pay.example/qr/ff-1.png\",\"rows\":[\"1111111", x.response);  // the top left finder pattern
   qr::Code code;
   TEST_ASSERT_TRUE(qr::encode("hello", 5, code));
-  size_t commas = 0, at = 0;
+  size_t commas = 0, at = x.response.find("\"rows\"");
   while ((at = x.response.find("\",\"", at)) != std::string::npos) commas++, at++;
   TEST_ASSERT_EQUAL((size_t)code.size() - 1, commas);
   TEST_CONTAINS("]}", x.response);

@@ -47,6 +47,7 @@ public:
   int amount() override;
   uint16_t qrSerial() override;
   bool qr(qr::Code &out) override;
+  std::string qrUrl() override;
   void cancel() override;
   void claim() override;
   Claim claimState() override;
@@ -81,6 +82,7 @@ private:
   int amount_ = 0;
   uint16_t serial_ = 0, serialCounter_ = 0;  // the counter goes on across orders, so every QR differs from the one before
   qr::Code code_;
+  std::string url_;
   qr::Code scratch_;      // only the network task touches this one
   char failure_[40] = "";
 };

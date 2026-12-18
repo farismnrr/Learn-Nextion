@@ -35,6 +35,7 @@ public:
   virtual int amount() = 0;           // rupiah, as the server priced it; 0 until known
   virtual uint16_t qrSerial() = 0;    // 0 until there is a QR; changes with every order
   virtual bool qr(qr::Code &out) = 0; // a copy of the QR to draw
+  virtual std::string qrUrl() = 0;    // the address of Midtrans' picture of it (the sandbox simulator wants that); empty if none
   virtual void cancel() = 0;          // the customer gave up or it is over; a paid order is left for a refund
   virtual void claim() = 0;           // about to pour: use the payment, once
   virtual Claim claimState() = 0;
@@ -68,6 +69,7 @@ public:
 
   void attach(Payer *payer) { payer_ = payer; }     // real payments instead of the simulated one
   bool qr(qr::Code &out) const { return payer_ && payer_->qr(out); }
+  std::string qrUrl() const { return payer_ ? payer_->qrUrl() : std::string(); }
   void tick(uint32_t now);                          // call often with the uptime in ms
   bool command(const char *name, uint32_t now);     // start cancel pause resume end expire fault; false if not allowed now
   bool setChannel(const char *name);                // panas normal dingin, only while idle

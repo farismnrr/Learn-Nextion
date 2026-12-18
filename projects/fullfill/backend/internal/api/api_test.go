@@ -183,6 +183,9 @@ func TestPaymentFlow(t *testing.T) {
 		t.Fatalf("%d %v", code, o)
 	}
 	id := o["id"].(string)
+	if url, _ := o["qr_url"].(string); !strings.HasPrefix(url, "http") || !strings.Contains(url, o["id"].(string)) {
+		t.Fatalf("a new order carries the QR picture's address: %v", o)
+	}
 	if !strings.HasPrefix(o["qr_string"].(string), "0002") || o["expires_in"].(float64) < 290 {
 		t.Fatalf("the dispenser needs the QR text and the time left: %v", o)
 	}
@@ -201,7 +204,7 @@ func TestPaymentFlow(t *testing.T) {
 	r.fake.SetState(id, "settlement")
 	r.add(5 * time.Second)
 	_, paid := r.call("GET", "/v1/orders/"+id, key1, "")
-	if paid["status"] != "paid" || paid["paid_at"] == nil || paid["qr_string"] != nil {
+	if paid["status"] != "paid" || paid["paid_at"] == nil || paid["qr_string"] != nil || paid["qr_url"] != nil {
 		t.Fatalf("a paid order shows no QR: %v", paid)
 	}
 	if code, c := r.call("POST", "/v1/orders/"+id+"/claim", key1, ""); code != 200 || c["status"] != "claimed" {

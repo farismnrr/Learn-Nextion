@@ -12,7 +12,7 @@ ESP32 ──https, X-Device-Key──▶ this service ──server key──▶ 
 
 ## How a payment goes
 
-1. `POST /v1/orders` → `201` with `id`, `qr_string` (draw it as a QR code), `expires_in`.
+1. `POST /v1/orders` → `201` with `id`, `qr_string` (draw it as a QR code), `qr_url` (Midtrans' picture of it; the sandbox simulator wants this one), `expires_in`.
    The price comes from the server (`PRICE_IDR`), never from the dispenser. A retry returns the
    same open order, so a flaky link cannot create two QRs.
 2. The dispenser polls `GET /v1/orders/{id}` every ~2 s. `status` goes `pending` → `paid`

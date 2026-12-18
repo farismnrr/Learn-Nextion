@@ -13,6 +13,7 @@ constexpr uint32_t RETRY_MS = 1500;
 constexpr int CREATE_TRIES = 4;
 constexpr uint32_t GRACE_MS = 10000;  // past the QR's time the server may still report a payment made in its last second
 constexpr int MISSES_BEFORE_WARNING = 3;
+constexpr size_t MAX_URL = 255;  // longer than any address Midtrans gives: not worth keeping
 
 bool isEnd(uint32_t now, uint32_t at) { return static_cast<int32_t>(now - at) >= 0; }
 
@@ -65,6 +66,7 @@ void Client::begin() {
   amount_ = 0;
   serial_ = 0;
   code_.clear();
+  url_.clear();
   *failure_ = 0;
 }
 
@@ -88,6 +90,11 @@ int Client::amount() {
 uint16_t Client::qrSerial() {
   std::lock_guard<std::mutex> g(lock_);
   return serial_;
+}
+
+std::string Client::qrUrl() {
+  std::lock_guard<std::mutex> g(lock_);
+  return serial_ ? url_ : std::string();
 }
 
 bool Client::qr(qr::Code &out) {
@@ -115,6 +122,7 @@ void Client::cancel() {
   id_.clear();
   serial_ = 0;
   code_.clear();
+  url_.clear();
 }
 
 void Client::claim() {
@@ -179,7 +187,7 @@ void Client::giveUp(uint32_t generation, const char *why) {
 
 void Client::create(uint32_t generation, uint32_t now) {
   const Reply r = http_.send("POST", "/v1/orders", nullptr);
-  std::string id, state, qrText, amount, left;
+  std::string id, state, qrText, amount, left, url;
   const bool good = r.status == 201 && jsonField(r.body, "id", id) && jsonField(r.body, "status", state) &&
                     jsonField(r.body, "qr_string", qrText) && jsonField(r.body, "amount", amount) &&
                     jsonField(r.body, "expires_in", left) && state == "pending";
@@ -218,6 +226,7 @@ void Client::create(uint32_t generation, uint32_t now) {
       amount_ = atoi(amount.c_str());
       expiresAt_ = now + static_cast<uint32_t>(atoi(left.c_str())) * 1000;
       code_ = scratch_;
+      url_ = jsonField(r.body, "qr_url", url) && url.size() <= MAX_URL && url.compare(0, 8, "https://") == 0 ? url : std::string();
       if (++serialCounter_ == 0) ++serialCounter_;
       serial_ = serialCounter_;
       phase_ = Phase::Waiting;

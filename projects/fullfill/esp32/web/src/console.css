@@ -187,3 +187,6 @@ h1{font-size:30px}
 .pair{grid-template-columns:1fr}
 #lines li{grid-template-columns:18px 70px minmax(0,1fr)}#lines em{display:none}
 }
+.qrurl{display:flex;flex-direction:column;gap:6px;margin:0 0 16px}
+.qrurl label{color:var(--muted);font-size:13px}
+.qrurl input{width:100%;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--inset);color:inherit;font:13px/1.4 ui-monospace,monospace}

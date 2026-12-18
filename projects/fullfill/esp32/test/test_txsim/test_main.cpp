@@ -282,6 +282,7 @@ struct FakePayer : txsim::Payer {
   int amount() override { return price; }
   uint16_t qrSerial() override { return serial; }
   bool qr(qr::Code &out) override { return serial != 0 && qr::encode("PAY", 3, out); }
+  std::string qrUrl() override { return "https://pay.example/qr/ff-1.png"; }
   void cancel() override { cancelled++; }
   void claim() override { claims++; }
   Claim claimState() override { return claim_; }
@@ -334,12 +335,14 @@ void test_the_screen_says_it_is_preparing_until_the_qr_exists() {
   qr::Code code;
   TEST_ASSERT_TRUE(m.qr(code));
   TEST_ASSERT_EQUAL(21, code.size());
+  TEST_ASSERT_EQUAL_STRING("https://pay.example/qr/ff-1.png", m.qrUrl().c_str());
 }
 
 void test_there_is_no_qr_to_draw_without_a_payer_or_before_one_exists() {
   qr::Code code;
   Machine plain = make();
   TEST_ASSERT_FALSE(plain.qr(code));
+  TEST_ASSERT_EQUAL_STRING("", plain.qrUrl().c_str());
   Machine m = make();
   FakePayer payer;
   m.attach(&payer);

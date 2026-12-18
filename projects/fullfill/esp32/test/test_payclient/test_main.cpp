@@ -44,7 +44,7 @@ struct FakeHttp : pay::Http {
 static const char *QR = "00020101021226620014COM.GO-JEK.WWW0118936009143123456789";
 static std::string created(const char *id = "ff-1", const char *status = "pending", int left = 300) {
   return std::string("{\"id\":\"") + id + "\",\"status\":\"" + status + "\",\"amount\":2000,\"currency\":\"IDR\",\"qr_string\":\"" + QR +
-         "\",\"expires_in\":" + std::to_string(left) + "}";
+         "\",\"qr_url\":\"https://sandbox.example/qr/" + id + ".png\",\"expires_in\":" + std::to_string(left) + "}";
 }
 static std::string state(const char *status, int left = 250) {
   return std::string("{\"id\":\"ff-1\",\"status\":\"") + status + "\",\"amount\":2000,\"expires_in\":" + std::to_string(left) + "}";
@@ -126,6 +126,33 @@ void test_a_new_order_gives_a_qr_to_draw() {
   TEST_ASSERT_TRUE(code.size() >= 21);
   TEST_ASSERT_EQUAL(299, c.secondsLeft() + 0 * 1);  // 300 s minus the 100 ms the step took after the answer
   TEST_ASSERT_TRUE(logged("QR pembayaran siap"));
+  TEST_ASSERT_EQUAL_STRING("https://sandbox.example/qr/ff-1.png", c.qrUrl().c_str());
+  c.cancel();
+  TEST_ASSERT_EQUAL_STRING("", c.qrUrl().c_str());  // gone with the order
+}
+
+void test_the_picture_address_is_kept_only_when_it_is_a_sane_https_address() {
+  for (const std::string &odd : {std::string("http://plain.example/qr.png"), std::string("https://") + std::string(300, 'a'), std::string("")}) {
+    FakeHttp h;
+    std::string body = created();
+    const size_t at = body.find("\"qr_url\":\"") + 10;
+    body.replace(at, body.find('"', at) - at, odd);
+    h.answers.push_back({201, body});
+    Client c(h, clockNow, logTo);
+    c.begin();
+    run(c, 200);
+    TEST_ASSERT_EQUAL(Phase::Waiting, c.phase());  // the order still works without it
+    TEST_ASSERT_EQUAL_STRING("", c.qrUrl().c_str());
+  }
+  FakeHttp h;
+  std::string body = created();
+  body.erase(body.find(",\"qr_url\""), body.find(",\"expires_in\"") - body.find(",\"qr_url\""));
+  h.answers.push_back({201, body});
+  Client c(h, clockNow, logTo);
+  c.begin();
+  run(c, 200);
+  TEST_ASSERT_EQUAL(Phase::Waiting, c.phase());
+  TEST_ASSERT_EQUAL_STRING("", c.qrUrl().c_str());
 }
 
 void test_each_order_gets_its_own_serial_so_the_screen_redraws() {
@@ -514,6 +541,7 @@ int main() {
   RUN_TEST(test_json_fields_are_read_whatever_their_type);
   RUN_TEST(test_json_that_is_missing_or_odd_is_refused);
   RUN_TEST(test_a_new_order_gives_a_qr_to_draw);
+  RUN_TEST(test_the_picture_address_is_kept_only_when_it_is_a_sane_https_address);
   RUN_TEST(test_each_order_gets_its_own_serial_so_the_screen_redraws);
   RUN_TEST(test_a_server_that_does_not_answer_is_tried_again_then_given_up_on);
   RUN_TEST(test_server_errors_are_retried_but_a_clear_no_is_not);

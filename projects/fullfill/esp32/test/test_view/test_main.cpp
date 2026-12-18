@@ -268,6 +268,7 @@ struct QrPayer : txsim::Payer {
   int amount() override { return 2000; }
   uint16_t qrSerial() override { return serial; }
   bool qr(qr::Code &out) override { return serial && qr::encode(text.c_str(), text.size(), out); }
+  std::string qrUrl() override { return "https://pay.example/qr/ff-1.png"; }
   void cancel() override {}
   void claim() override {}
   Claim claimState() override { return Claim::None; }

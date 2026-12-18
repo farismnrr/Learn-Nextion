@@ -67,6 +67,8 @@ document.documentElement.dataset.theme=theme||(matchMedia('(prefers-color-scheme
 
 <p class="try"><span>Uji skenario</span><button class="ghost" data-cmd="expire" disabled>Pembayaran kedaluwarsa</button><button class="ghost" data-cmd="fault" disabled>Gangguan dispenser</button></p>
 
+<p class="qrurl" id="qrUrlBox" hidden><label for="qrUrl">Alamat gambar QR (untuk simulator sandbox Midtrans)</label><input id="qrUrl" readonly spellcheck="false"></p>
+
 <section class="logsec" aria-label="Log perangkat">
 <div class="loghead"><h2>Log perangkat</h2><button class="ghost" id="download">Unduh log</button></div>
 <ul id="lines" role="log" aria-live="off"></ul>

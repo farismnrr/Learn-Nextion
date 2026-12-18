@@ -43,7 +43,7 @@ const reset = () => {
     boot: 1, mode: 'auto', posts: [], polls: 0, lost: 0,
     status: {},           // fields that replace the normal answer
     statusCode: 200, logsCode: 200, txCode: 200, qrCode: 200, qrAsked: 0,
-    qr: { id: 0, rows: [] },
+    qr: { id: 0, url: '', rows: [] },
     tx: { ...HOME },
     after: {},            // what a press changes in the transaction
     press: 'ok',          // or 409, or 'drop'
@@ -369,20 +369,26 @@ test('a real payment draws the code the board made, once per order', async () =>
   assert.equal(await rects(), 0);                                     // no code yet: a blank tile, not the sample
   assert.equal(await page.locator('#scene .mini rect[fill="#fff"]').count(), 1);
   assert.equal(asked, 0);
-  board.qr = { id: 4, rows };
+  board.qr = { id: 4, url: 'https://sandbox.example/qr/ff-4.png', rows };
+  assert.equal(await page.isHidden('#qrUrlBox'), true);
   await show(page, pay(4));
   await page.waitForFunction(() => document.querySelectorAll('#scene .mini rect[fill="#0A1620"]').length > 0);
   const modules = await page.$$eval('#scene .mini rect[fill="#0A1620"]', e => e.map(r => [r.getAttribute('x'), r.getAttribute('y'), r.getAttribute('width'), r.getAttribute('height')]));
   assert.equal(modules.length, 17);                                   // the runs of dark modules, row by row
   assert.deepEqual(modules[0].slice(2), ['36', '12']);                // modules 12 px wide: a small code is drawn big
+  await page.waitForSelector('#qrUrlBox:not([hidden])');             // the address for the sandbox simulator
+  assert.equal(await page.inputValue('#qrUrl'), 'https://sandbox.example/qr/ff-4.png');
+  await page.click('#qrUrl');
+  assert.equal(await page.evaluate(() => getSelection().toString() || document.activeElement.value.slice(document.activeElement.selectionStart, document.activeElement.selectionEnd)), 'https://sandbox.example/qr/ff-4.png');
   assert.equal(asked, 1);
   await pollNow(page);
   await new Promise(done => setTimeout(done, 300));
   assert.equal(asked, 1);                                              // the same order is not fetched again
-  board.qr = { id: 5, rows: rows.slice(0, 5).map(r => r.slice(0, 5)) };
+  board.qr = { id: 5, url: '', rows: rows.slice(0, 5).map(r => r.slice(0, 5)) };
   await show(page, pay(5));
   await page.waitForFunction(() => document.querySelectorAll('#scene .mini rect[fill="#0A1620"]').length === 10);
   assert.equal(asked, 2);
+  assert.equal(await page.isHidden('#qrUrlBox'), true);               // an order without an address shows no box
   await show(page, pay(0, { head: 'Menyiapkan pembayaran' }));         // the next customer: the old code is gone at once
   assert.equal(await rects(), 0);
   board.qrCode = 500;                                                   // a board that cannot answer leaves a blank tile

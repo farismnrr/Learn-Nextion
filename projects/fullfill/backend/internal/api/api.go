@@ -197,6 +197,7 @@ type orderView struct {
 	Amount    int64  `json:"amount"`
 	Currency  string `json:"currency"`
 	QRString  string `json:"qr_string,omitempty"` // only while it can still be paid
+	QRURL     string `json:"qr_url,omitempty"`    // Midtrans' picture of the same QR: what its sandbox simulator wants
 	ExpiresIn int    `json:"expires_in"`          // seconds left, so the dispenser needs no clock
 	PaidAt    string `json:"paid_at,omitempty"`
 }
@@ -205,6 +206,7 @@ func (s *server) view(o orders.Order) orderView {
 	v := orderView{ID: o.ID, Status: string(o.Status), Amount: o.Amount, Currency: "IDR"}
 	if o.Status == orders.Pending {
 		v.QRString = o.QRString
+		v.QRURL = o.QRImageURL
 		if left := o.ExpiresAt.Sub(s.Now()); left > 0 {
 			v.ExpiresIn = int(left.Seconds())
 		}
