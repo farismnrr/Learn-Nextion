@@ -3,7 +3,7 @@
 # It is itself an asset of every release, so the first time you only need to download this file.
 #
 #   sudo ./update.sh            the newest backend release
-#   sudo ./update.sh 0.1.3      a specific version
+#   sudo ./update.sh 0.1.4      a specific version
 #
 # First time it also installs the systemd service and makes /etc/fullfill-backend.env from the
 # example, then stops so you can fill in the keys. Run it again and the service starts.
@@ -46,13 +46,11 @@ mv /opt/fullfill-backend/fullfill-backend.new /opt/fullfill-backend/fullfill-bac
 
 unit=/etc/systemd/system/fullfill-backend.service
 envfile=/etc/fullfill-backend.env
-if [[ ! -f $unit ]]; then
-  echo "==> installing the service"
-  fetch fullfill-backend.service
-  install -m 644 "$tmp/fullfill-backend.service" "$unit"
-  systemctl daemon-reload
-  systemctl enable fullfill-backend
-fi
+# The unit is ours, so it is refreshed on every update. The env file is yours and is never touched.
+fetch fullfill-backend.service
+install -m 644 "$tmp/fullfill-backend.service" "$unit"
+systemctl daemon-reload
+systemctl enable fullfill-backend >/dev/null 2>&1
 if [[ ! -f $envfile ]]; then
   fetch env.example
   install -m 600 "$tmp/env.example" "$envfile"

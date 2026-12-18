@@ -12,6 +12,8 @@ EnvironmentFile=/etc/fullfill-backend.env
 DynamicUser=yes
 StateDirectory=fullfill-backend
 Environment=DATA_DIR=/var/lib/fullfill-backend
+# A relative DATA_DIR (such as "data" copied from a local .env) then still lands in the state directory.
+WorkingDirectory=/var/lib/fullfill-backend
 Restart=on-failure
 RestartSec=3
 

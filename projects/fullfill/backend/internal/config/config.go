@@ -39,7 +39,7 @@ type Config struct {
 // Load builds a Config from get (os.Getenv in production) and reports every problem at once.
 func Load(get func(string) string) (Config, error) {
 	c := Config{
-		Addr:      orDefault(get("ADDR"), ":8080"),
+		Addr:      orDefault(get("ADDR"), "127.0.0.1:8080"),
 		DataDir:   orDefault(get("DATA_DIR"), "data"),
 		PublicURL: strings.TrimRight(get("PUBLIC_URL"), "/"),
 		Midtrans: Midtrans{

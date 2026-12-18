@@ -78,7 +78,7 @@ See `.env.example`. Real environment variables win over the `.env` file.
 | `DEVICE_KEYS` | `id:key,id:key` (required) |
 | `PRICE_IDR` | price of one fill, default `2000` |
 | `ORDER_TTL_MINUTES` | how long a QR can be paid, default `5` |
-| `ADDR`, `DATA_DIR`, `PUBLIC_URL`, `REQUIRE_HTTPS` | where it listens, where orders are kept |
+| `ADDR`, `DATA_DIR`, `PUBLIC_URL`, `REQUIRE_HTTPS` | where it listens (default `127.0.0.1:8080`, only the proxy can reach it), where orders are kept |
 
 Orders are kept in `DATA_DIR/orders.json` (written after every change, finished orders older than
 30 days are dropped). That fits a few dispensers; move to a database if it grows.
@@ -103,8 +103,8 @@ creates `/etc/fullfill-backend.env` from `env.example` and stops so you can fill
 `Caddyfile` block to Caddy once.
 
 ```bash
-cd ~ && curl -fsSLO https://github.com/farismnrr/Learn-Nextion/releases/download/backend-v0.1.3/update.sh && chmod +x update.sh && sudo ./update.sh
+cd ~ && curl -fsSLO https://github.com/farismnrr/Learn-Nextion/releases/download/backend-v0.1.4/update.sh && chmod +x update.sh && sudo ./update.sh
 ```
 
 Every later update is `cd ~ && sudo ./update.sh`: it finds the newest backend release (or take a version:
-`sudo ./update.sh 0.1.3`), checks the SHA-256, swaps the binary in and restarts the service.
+`sudo ./update.sh 0.1.4`), checks the SHA-256, swaps the binary in and restarts the service.

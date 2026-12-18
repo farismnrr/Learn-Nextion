@@ -21,7 +21,7 @@ func TestLoadDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Addr != ":8080" || c.PriceIDR != 2000 || c.OrderTTL != 5*time.Minute || !c.RequireHTTPS || c.Midtrans.Production {
+	if c.Addr != "127.0.0.1:8080" || c.PriceIDR != 2000 || c.OrderTTL != 5*time.Minute || !c.RequireHTTPS || c.Midtrans.Production {
 		t.Fatalf("unexpected defaults: %+v", c)
 	}
 	if c.Devices["fullfill-01"] != goodKey {
