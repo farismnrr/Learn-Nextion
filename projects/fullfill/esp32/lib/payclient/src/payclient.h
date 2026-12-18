@@ -23,8 +23,9 @@ struct Reply {
 
 class Http {
 public:
-  // `path` is the part after the host, such as "/v1/orders"; the body is JSON or null.
-  virtual Reply send(const char *method, const char *path, const char *body) = 0;
+  // `path` is the part after the host, such as "/v1/orders"; the body is JSON or null. A claim carries
+  // an idempotency key (the Idempotency-Key header), every other request none.
+  virtual Reply send(const char *method, const char *path, const char *body, const char *idempotencyKey) = 0;
 
 protected:
   ~Http() = default;  // never deleted through the interface
@@ -38,7 +39,8 @@ class Client : public txsim::Payer {
 public:
   using Log = void (*)(int level, const char *message);  // 0 info, 1 warn, 2 error
   using Clock = uint32_t (*)();                           // milliseconds since boot
-  Client(Http &http, Clock clock, Log log) : http_(http), clock_(clock), log_(log) {}
+  using NewKey = void (*)(char *out, size_t size);        // fills `out` with a random key of letters and digits
+  Client(Http &http, Clock clock, Log log, NewKey newKey) : http_(http), clock_(clock), log_(log), newKey_(newKey) {}
 
   // Sandbox testing only: draw the address of Midtrans' picture as the QR instead of the QRIS text, so a
   // phone's camera reads a link for the simulator. No wallet can pay such a code.
@@ -74,6 +76,7 @@ private:
   Http &http_;
   Clock clock_;
   Log log_;
+  NewKey newKey_;
 
   std::mutex lock_;       // guards everything below
   Phase phase_ = Phase::Idle;
@@ -84,6 +87,7 @@ private:
   int attempts_ = 0, misses_ = 0, cancelTries_ = 0;
   uint32_t nextAt_ = 0, expiresAt_ = 0, cancelAt_ = 0;
   std::string id_, orphan_;
+  char claimKey_[40] = "";  // the same for every ask of one claim, so a lost answer can be asked for again
   int amount_ = 0;
   uint16_t serial_ = 0, serialCounter_ = 0;  // the counter goes on across orders, so every QR differs from the one before
   qr::Code code_;

@@ -130,6 +130,7 @@ void Client::claim() {
   if (claiming_) return;
   claiming_ = wantClaim_ = true;
   claim_ = Claim::Pending;
+  newKey_(claimKey_, sizeof(claimKey_));
   nextAt_ = 0;
 }
 
@@ -186,7 +187,7 @@ void Client::giveUp(uint32_t generation, const char *why) {
 }
 
 void Client::create(uint32_t generation, uint32_t now) {
-  const Reply r = http_.send("POST", "/v1/orders", nullptr);
+  const Reply r = http_.send("POST", "/v1/orders", nullptr, nullptr);
   std::string id, state, qrText, amount, left, url;
   const bool good = r.status == 201 && jsonField(r.body, "id", id) && jsonField(r.body, "status", state) &&
                     jsonField(r.body, "qr_string", qrText) && jsonField(r.body, "amount", amount) &&
@@ -242,7 +243,7 @@ void Client::create(uint32_t generation, uint32_t now) {
 }
 
 void Client::poll(const std::string &id, uint32_t generation, uint32_t now) {
-  const Reply r = http_.send("GET", ("/v1/orders/" + id).c_str(), nullptr);
+  const Reply r = http_.send("GET", ("/v1/orders/" + id).c_str(), nullptr, nullptr);
   std::string state, left;
   std::lock_guard<std::mutex> g(lock_);
   if (generation != generation_) return;
@@ -275,7 +276,12 @@ void Client::poll(const std::string &id, uint32_t generation, uint32_t now) {
 }
 
 void Client::claimOrder(const std::string &id, uint32_t generation, uint32_t now) {
-  const Reply r = http_.send("POST", ("/v1/orders/" + id + "/claim").c_str(), nullptr);
+  std::string key;
+  {
+    std::lock_guard<std::mutex> g(lock_);
+    key = claimKey_;
+  }
+  const Reply r = http_.send("POST", ("/v1/orders/" + id + "/claim").c_str(), nullptr, key.c_str());
   std::lock_guard<std::mutex> g(lock_);
   if (generation != generation_) return;
   if (r.status == 200) {
@@ -292,7 +298,7 @@ void Client::claimOrder(const std::string &id, uint32_t generation, uint32_t now
 }
 
 void Client::cancelOrder(const std::string &id, const char *why) {
-  const Reply r = http_.send("POST", ("/v1/orders/" + id + "/cancel").c_str(), nullptr);
+  const Reply r = http_.send("POST", ("/v1/orders/" + id + "/cancel").c_str(), nullptr, nullptr);
   const bool answered = r.status >= 0 && r.status != 429 && r.status < 500;
   std::lock_guard<std::mutex> g(lock_);
   if (answered) {

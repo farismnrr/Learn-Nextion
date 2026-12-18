@@ -19,12 +19,15 @@ ESP32 ──https, X-Device-Key──▶ this service ──server key──▶ 
    (or `expired`, `canceled`, `failed`).
 3. When `paid`, `POST /v1/orders/{id}/claim` **right before opening the valve**. It succeeds
    once; a second claim gets `409 already_claimed`. A reboot or a replayed request can therefore
-   never fill twice for one payment.
+   never fill twice for one payment. Send an `Idempotency-Key` (8 to 64 of `A-Z a-z 0-9 - _ .`)
+   and a claim whose answer was lost can be asked again with the same key: it gets the same
+   `200` (header `Idempotent-Replayed: true`) instead of `409`. A different key, or none, on an
+   already claimed order is still refused. Use a new random key for every claim.
 4. `POST /v1/orders/{id}/cancel` withdraws an open QR (customer left). A paid order cannot be
    cancelled (`409`).
 
 Errors are `{"error": "<code>", "message": "..."}`: `401 unauthorized`, `404 not_found`,
-`409 not_paid | already_claimed | cannot_cancel`, `429 rate_limited`, `502 upstream`.
+`400 bad_request` (a bad Idempotency-Key), `409 not_paid | already_claimed | cannot_cancel`, `429 rate_limited`, `502 upstream`.
 
 ## Security
 

@@ -17,6 +17,8 @@ static std::vector<std::string> logs;
 static std::vector<int> logLevels;
 
 static uint32_t clockNow() { return nowMs; }
+static int keys;
+static void nextKey(char *out, size_t size) { snprintf(out, size, "test-key-%04d", ++keys); }
 static void logTo(int level, const char *message) {
   logLevels.push_back(level);
   logs.push_back(message);
@@ -24,11 +26,12 @@ static void logTo(int level, const char *message) {
 
 // A made-up server: it answers each request from a queue, and remembers what was asked.
 struct FakeHttp : pay::Http {
-  std::vector<std::string> asked;
+  std::vector<std::string> asked, keysSent;   // keysSent: the idempotency key of each request, "" for none
   std::deque<Reply> answers;
   Reply fallback{200, "{}"};
-  pay::Reply send(const char *method, const char *path, const char *) override {
+  pay::Reply send(const char *method, const char *path, const char *, const char *key) override {
     asked.push_back(std::string(method) + " " + path);
+    keysSent.push_back(key ? key : "");
     if (answers.empty()) return fallback;
     Reply r = answers.front();
     answers.pop_front();
@@ -109,7 +112,7 @@ void test_json_that_is_missing_or_odd_is_refused() {
 
 void test_a_new_order_gives_a_qr_to_draw() {
   FakeHttp h;
-  Client c(h, clockNow, logTo);
+  Client c(h, clockNow, logTo, nextKey);
   TEST_ASSERT_EQUAL(Phase::Idle, c.phase());
   qr::Code code;
   TEST_ASSERT_FALSE(c.qr(code));
@@ -138,7 +141,7 @@ void test_the_picture_address_is_kept_only_when_it_is_a_sane_https_address() {
     const size_t at = body.find("\"qr_url\":\"") + 10;
     body.replace(at, body.find('"', at) - at, odd);
     h.answers.push_back({201, body});
-    Client c(h, clockNow, logTo);
+    Client c(h, clockNow, logTo, nextKey);
     c.begin();
     run(c, 200);
     TEST_ASSERT_EQUAL(Phase::Waiting, c.phase());  // the order still works without it
@@ -148,7 +151,7 @@ void test_the_picture_address_is_kept_only_when_it_is_a_sane_https_address() {
   std::string body = created();
   body.erase(body.find(",\"qr_url\""), body.find(",\"expires_in\"") - body.find(",\"qr_url\""));
   h.answers.push_back({201, body});
-  Client c(h, clockNow, logTo);
+  Client c(h, clockNow, logTo, nextKey);
   c.begin();
   run(c, 200);
   TEST_ASSERT_EQUAL(Phase::Waiting, c.phase());
@@ -159,7 +162,7 @@ void test_for_the_sandbox_the_code_can_hold_the_picture_address() {
   qr::Code want, got;
   TEST_ASSERT_TRUE(qr::encode("https://sandbox.example/qr/ff-1.png", 35, want));
   FakeHttp h;
-  Client c(h, clockNow, logTo);
+  Client c(h, clockNow, logTo, nextKey);
   c.urlAsCode(true);
   waiting(c, h);
   TEST_ASSERT_TRUE(c.qr(got));
@@ -173,7 +176,7 @@ void test_for_the_sandbox_the_code_can_hold_the_picture_address() {
   std::string body = created();
   body.erase(body.find(",\"qr_url\""), body.find(",\"expires_in\"") - body.find(",\"qr_url\""));
   bare.answers.push_back({201, body});
-  Client d(bare, clockNow, logTo);
+  Client d(bare, clockNow, logTo, nextKey);
   d.urlAsCode(true);
   d.begin();
   run(d, 200);
@@ -184,7 +187,7 @@ void test_for_the_sandbox_the_code_can_hold_the_picture_address() {
 
 void test_each_order_gets_its_own_serial_so_the_screen_redraws() {
   FakeHttp h;
-  Client c(h, clockNow, logTo);
+  Client c(h, clockNow, logTo, nextKey);
   waiting(c, h);
   const uint16_t first = c.qrSerial();
   c.cancel();
@@ -200,7 +203,7 @@ void test_each_order_gets_its_own_serial_so_the_screen_redraws() {
 void test_a_server_that_does_not_answer_is_tried_again_then_given_up_on() {
   FakeHttp h;
   h.fallback = {-1, ""};
-  Client c(h, clockNow, logTo);
+  Client c(h, clockNow, logTo, nextKey);
   c.begin();
   run(c, 1000);
   TEST_ASSERT_EQUAL(Phase::Connecting, c.phase());  // still trying
@@ -212,7 +215,7 @@ void test_a_server_that_does_not_answer_is_tried_again_then_given_up_on() {
 
 void test_server_errors_are_retried_but_a_clear_no_is_not() {
   FakeHttp h;
-  Client c(h, clockNow, logTo);
+  Client c(h, clockNow, logTo, nextKey);
   h.answers.push_back({502, "{\"error\":\"midtrans\"}"});
   h.answers.push_back({429, ""});
   h.answers.push_back({201, created()});
@@ -222,7 +225,7 @@ void test_server_errors_are_retried_but_a_clear_no_is_not() {
 
   FakeHttp deny;
   deny.answers.push_back({400, "{\"error\":\"bad\"}"});
-  Client d(deny, clockNow, logTo);
+  Client d(deny, clockNow, logTo, nextKey);
   d.begin();
   run(d, 300);
   TEST_ASSERT_EQUAL(Phase::Failed, d.phase());
@@ -233,14 +236,14 @@ void test_server_errors_are_retried_but_a_clear_no_is_not() {
 void test_a_refused_key_says_so() {
   FakeHttp h;
   h.answers.push_back({401, "{\"error\":\"unauthorized\"}"});
-  Client c(h, clockNow, logTo);
+  Client c(h, clockNow, logTo, nextKey);
   c.begin();
   run(c, 300);
   TEST_ASSERT_EQUAL(Phase::Failed, c.phase());
   TEST_ASSERT_EQUAL_STRING("Kunci perangkat ditolak server", c.failure());
   FakeHttp f;
   f.answers.push_back({403, ""});
-  Client d(f, clockNow, logTo);
+  Client d(f, clockNow, logTo, nextKey);
   d.begin();
   run(d, 300);
   TEST_ASSERT_EQUAL_STRING("Server menolak sambungan ini", d.failure());
@@ -251,7 +254,7 @@ void test_a_qr_that_cannot_be_drawn_is_cancelled_and_reported() {
   std::string huge = "{\"id\":\"ff-9\",\"status\":\"pending\",\"amount\":2000,\"expires_in\":300,\"qr_string\":\"" + std::string(500, 'A') + "\"}";
   h.answers.push_back({201, huge});
   h.answers.push_back({200, "{}"});
-  Client c(h, clockNow, logTo);
+  Client c(h, clockNow, logTo, nextKey);
   c.begin();
   run(c, 400);
   TEST_ASSERT_EQUAL(Phase::Failed, c.phase());
@@ -264,7 +267,7 @@ void test_an_answer_without_what_we_need_counts_as_no_answer() {
   h.answers.push_back({201, "{\"id\":\"x\"}"});
   h.answers.push_back({201, created("ff-1", "paid")});
   h.answers.push_back({201, created()});
-  Client c(h, clockNow, logTo);
+  Client c(h, clockNow, logTo, nextKey);
   c.begin();
   run(c, 6000);
   TEST_ASSERT_EQUAL(Phase::Waiting, c.phase());
@@ -275,7 +278,7 @@ void test_an_answer_without_what_we_need_counts_as_no_answer() {
 
 void test_the_order_is_asked_after_every_two_seconds_until_paid() {
   FakeHttp h;
-  Client c(h, clockNow, logTo);
+  Client c(h, clockNow, logTo, nextKey);
   waiting(c, h);
   h.fallback = {200, state("pending", 240)};
   run(c, 1500);
@@ -296,7 +299,7 @@ void test_the_order_is_asked_after_every_two_seconds_until_paid() {
 
 void test_the_countdown_follows_the_servers_clock() {
   FakeHttp h;
-  Client c(h, clockNow, logTo);
+  Client c(h, clockNow, logTo, nextKey);
   waiting(c, h);
   h.fallback = {200, state("pending", 100)};
   run(c, 2100);
@@ -308,7 +311,7 @@ void test_the_countdown_follows_the_servers_clock() {
 void test_an_expired_or_cancelled_order_ends_the_wait() {
   for (const char *s : {"expired", "canceled"}) {
     FakeHttp h;
-    Client c(h, clockNow, logTo);
+    Client c(h, clockNow, logTo, nextKey);
     waiting(c, h);
     h.fallback = {200, state(s, 0)};
     run(c, 2200);
@@ -320,7 +323,7 @@ void test_an_expired_or_cancelled_order_ends_the_wait() {
 void test_a_failed_or_refunded_order_is_a_failure() {
   for (const char *s : {"failed", "refunded"}) {
     FakeHttp h;
-    Client c(h, clockNow, logTo);
+    Client c(h, clockNow, logTo, nextKey);
     waiting(c, h);
     h.fallback = {200, state(s)};
     run(c, 2200);
@@ -332,7 +335,7 @@ void test_a_failed_or_refunded_order_is_a_failure() {
 void test_an_order_the_server_no_longer_knows_is_a_failure() {
   for (int status : {404, 401}) {
     FakeHttp h;
-    Client c(h, clockNow, logTo);
+    Client c(h, clockNow, logTo, nextKey);
     waiting(c, h);
     h.fallback = {status, "{}"};
     run(c, 2200);
@@ -342,7 +345,7 @@ void test_an_order_the_server_no_longer_knows_is_a_failure() {
 
 void test_a_server_that_goes_quiet_is_waited_for_until_the_qr_runs_out() {
   FakeHttp h;
-  Client c(h, clockNow, logTo);
+  Client c(h, clockNow, logTo, nextKey);
   h.answers.push_back({201, created("ff-1", "pending", 30)});
   c.begin();
   run(c, 200);
@@ -357,7 +360,7 @@ void test_a_server_that_goes_quiet_is_waited_for_until_the_qr_runs_out() {
 
 void test_a_paid_notice_after_a_gap_still_counts() {
   FakeHttp h;
-  Client c(h, clockNow, logTo);
+  Client c(h, clockNow, logTo, nextKey);
   waiting(c, h);
   h.fallback = {500, ""};
   run(c, 5000);
@@ -368,7 +371,7 @@ void test_a_paid_notice_after_a_gap_still_counts() {
 
 void test_an_odd_answer_while_waiting_changes_nothing() {
   FakeHttp h;
-  Client c(h, clockNow, logTo);
+  Client c(h, clockNow, logTo, nextKey);
   waiting(c, h);
   h.fallback = {200, "{\"status\":\"settlement\"}"};
   run(c, 2200);
@@ -389,7 +392,7 @@ static void paid(Client &c, FakeHttp &h) {
 
 void test_the_payment_is_claimed_once_and_the_answer_is_waited_for() {
   FakeHttp h;
-  Client c(h, clockNow, logTo);
+  Client c(h, clockNow, logTo, nextKey);
   paid(c, h);
   TEST_ASSERT_EQUAL(Claim::None, c.claimState());
   h.answers.push_back({200, "{\"status\":\"claimed\"}"});
@@ -406,7 +409,7 @@ void test_the_payment_is_claimed_once_and_the_answer_is_waited_for() {
 
 void test_a_claim_without_an_answer_is_asked_again() {
   FakeHttp h;
-  Client c(h, clockNow, logTo);
+  Client c(h, clockNow, logTo, nextKey);
   paid(c, h);
   h.answers.push_back({-1, ""});
   h.answers.push_back({503, ""});
@@ -417,10 +420,44 @@ void test_a_claim_without_an_answer_is_asked_again() {
   TEST_ASSERT_EQUAL(3, h.count("POST /v1/orders/ff-1/claim"));
 }
 
+void test_a_claim_whose_answer_was_lost_is_asked_again_with_the_same_key() {
+  FakeHttp h;
+  Client c(h, clockNow, logTo, nextKey);
+  paid(c, h);
+  h.answers.push_back({-1, ""});   // the server used the payment up, but the answer never came back
+  h.answers.push_back({200, "{\"status\":\"claimed\"}"});
+  c.claim();
+  run(c, 4000);
+  TEST_ASSERT_EQUAL(Claim::Granted, c.claimState());
+  std::vector<std::string> sent;
+  for (size_t i = 0; i < h.asked.size(); i++)
+    if (h.asked[i] == "POST /v1/orders/ff-1/claim") sent.push_back(h.keysSent[i]);
+  TEST_ASSERT_EQUAL(2, (int)sent.size());
+  TEST_ASSERT_TRUE(sent[0].size() > 0);
+  TEST_ASSERT_EQUAL_STRING(sent[0].c_str(), sent[1].c_str());  // the same key, so the server answers the same
+}
+
+void test_only_a_claim_carries_a_key_and_every_claim_gets_a_new_one() {
+  FakeHttp h;
+  Client c(h, clockNow, logTo, nextKey);
+  paid(c, h);
+  c.claim();
+  run(c, 300);
+  for (size_t i = 0; i < h.asked.size(); i++)
+    TEST_ASSERT_EQUAL_MESSAGE(h.asked[i].find("/claim") != std::string::npos, !h.keysSent[i].empty(), h.asked[i].c_str());
+  const std::string first = h.keysSent.back();
+  FakeHttp h2;
+  Client d(h2, clockNow, logTo, nextKey);
+  paid(d, h2);
+  d.claim();
+  run(d, 300);
+  TEST_ASSERT_TRUE(first != h2.keysSent.back());  // another claim, another key
+}
+
 void test_a_claim_the_server_refuses_is_final() {
   for (int status : {409, 404}) {
     FakeHttp h;
-    Client c(h, clockNow, logTo);
+    Client c(h, clockNow, logTo, nextKey);
     paid(c, h);
     h.answers.push_back({status, "{\"error\":\"already_claimed\"}"});
     c.claim();
@@ -437,7 +474,7 @@ void test_a_claim_the_server_refuses_is_final() {
 
 void test_cancelling_an_unpaid_order_tells_the_server() {
   FakeHttp h;
-  Client c(h, clockNow, logTo);
+  Client c(h, clockNow, logTo, nextKey);
   waiting(c, h);
   c.cancel();
   TEST_ASSERT_EQUAL(Phase::Idle, c.phase());
@@ -452,7 +489,7 @@ void test_cancelling_an_unpaid_order_tells_the_server() {
 
 void test_a_cancel_that_does_not_get_through_is_retried_a_few_times() {
   FakeHttp h;
-  Client c(h, clockNow, logTo);
+  Client c(h, clockNow, logTo, nextKey);
   waiting(c, h);
   h.fallback = {-1, ""};
   c.cancel();
@@ -462,7 +499,7 @@ void test_a_cancel_that_does_not_get_through_is_retried_a_few_times() {
 
 void test_cancelling_a_paid_order_leaves_it_for_a_refund() {
   FakeHttp h;
-  Client c(h, clockNow, logTo);
+  Client c(h, clockNow, logTo, nextKey);
   paid(c, h);
   c.cancel();
   run(c, 3000);
@@ -473,7 +510,7 @@ void test_cancelling_a_paid_order_leaves_it_for_a_refund() {
 
 void test_cancelling_after_the_payment_was_used_needs_no_refund() {
   FakeHttp h;
-  Client c(h, clockNow, logTo);
+  Client c(h, clockNow, logTo, nextKey);
   paid(c, h);
   h.answers.push_back({200, "{}"});
   c.claim();
@@ -485,7 +522,7 @@ void test_cancelling_after_the_payment_was_used_needs_no_refund() {
 
 void test_an_order_made_while_cancelling_is_cancelled_when_it_arrives() {
   FakeHttp h;
-  Client c(h, clockNow, logTo);
+  Client c(h, clockNow, logTo, nextKey);
   h.answers.push_back({201, created("ff-7")});
   c.begin();
   c.cancel();  // before the first request went out
@@ -499,13 +536,13 @@ void test_an_answer_for_a_dropped_order_is_ignored_and_the_order_cancelled() {
   struct Racing : pay::Http {
     Client *client = nullptr;
     std::vector<std::string> asked;
-    pay::Reply send(const char *m, const char *p, const char *) override {
+    pay::Reply send(const char *m, const char *p, const char *, const char *) override {
       asked.push_back(std::string(m) + " " + p);
       if (!strcmp(p, "/v1/orders") && client) client->cancel();
       return {201, created("ff-5")};
     }
   } h;
-  Client c(h, clockNow, logTo);
+  Client c(h, clockNow, logTo, nextKey);
   h.client = &c;
   c.begin();
   run(c, 300);
@@ -519,28 +556,28 @@ void test_an_answer_for_a_dropped_order_is_ignored_and_the_order_cancelled() {
 void test_a_stale_poll_or_claim_answer_changes_nothing() {
   struct Racing : pay::Http {
     Client *client = nullptr;
-    pay::Reply send(const char *, const char *p, const char *) override {
+    pay::Reply send(const char *, const char *p, const char *, const char *) override {
       if (client && strstr(p, "/v1/orders/ff-1")) client->cancel();
       return {200, state("paid")};
     }
   } h;
-  Client c(h, clockNow, logTo);
+  Client c(h, clockNow, logTo, nextKey);
   h.client = nullptr;
   FakeHttp setup;
   // create through a plain server first
   struct Both : pay::Http {
     Racing *r;
     bool created_ = false;
-    pay::Reply send(const char *m, const char *p, const char *b) override {
+    pay::Reply send(const char *m, const char *p, const char *b, const char *k) override {
       if (!created_) {
         created_ = true;
         return {201, created()};
       }
-      return r->send(m, p, b);
+      return r->send(m, p, b, k);
     }
   } both;
   both.r = &h;
-  Client d(both, clockNow, logTo);
+  Client d(both, clockNow, logTo, nextKey);
   h.client = &d;
   d.begin();
   run(d, 200);
@@ -555,7 +592,7 @@ void test_a_stale_poll_or_claim_answer_changes_nothing() {
 
 void test_nothing_is_asked_when_there_is_nothing_to_do() {
   FakeHttp h;
-  Client c(h, clockNow, logTo);
+  Client c(h, clockNow, logTo, nextKey);
   TEST_ASSERT_FALSE(c.step());
   TEST_ASSERT_EQUAL(0, (int)h.asked.size());
   TEST_ASSERT_EQUAL(0, c.secondsLeft());
@@ -586,6 +623,8 @@ int main() {
   RUN_TEST(test_an_odd_answer_while_waiting_changes_nothing);
   RUN_TEST(test_the_payment_is_claimed_once_and_the_answer_is_waited_for);
   RUN_TEST(test_a_claim_without_an_answer_is_asked_again);
+  RUN_TEST(test_a_claim_whose_answer_was_lost_is_asked_again_with_the_same_key);
+  RUN_TEST(test_only_a_claim_carries_a_key_and_every_claim_gets_a_new_one);
   RUN_TEST(test_a_claim_the_server_refuses_is_final);
   RUN_TEST(test_cancelling_an_unpaid_order_tells_the_server);
   RUN_TEST(test_a_cancel_that_does_not_get_through_is_retried_a_few_times);

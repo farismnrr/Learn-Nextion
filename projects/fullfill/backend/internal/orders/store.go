@@ -39,6 +39,7 @@ type Order struct {
 	CheckedAt     time.Time `json:"checked_at"` // last time Midtrans was asked
 	PaidAt        time.Time `json:"paid_at"`
 	ClaimedAt     time.Time `json:"claimed_at"`
+	ClaimKey      string    `json:"claim_key,omitempty"` // the dispenser's Idempotency-Key of the claim that won
 }
 
 // Done is true once the order can change no more (or no more money can arrive).

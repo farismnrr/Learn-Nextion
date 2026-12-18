@@ -276,8 +276,36 @@ func (s *server) cancel(w http.ResponseWriter, r *http.Request, device string) {
 	}
 }
 
+// validKey is what an Idempotency-Key may look like: short, and nothing that needs escaping.
+func validKey(k string) bool {
+	if len(k) < 8 || len(k) > 64 {
+		return false
+	}
+	for _, c := range k {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '-' || c == '_' || c == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+// claim uses the payment up. With an Idempotency-Key, asking again after a lost answer gets the
+// same success again (and the header Idempotent-Replayed), not a refusal.
 func (s *server) claim(w http.ResponseWriter, r *http.Request, device string) {
-	if o, ok := s.own(w, r, device, func(id string) (orders.Order, error) { return s.Service.Claim(id) }); ok {
+	key := r.Header.Get("Idempotency-Key")
+	if key != "" && !validKey(key) {
+		fail(w, 400, "bad_request", "Idempotency-Key must be 8 to 64 letters, digits, - _ .")
+		return
+	}
+	replayed := false
+	if o, ok := s.own(w, r, device, func(id string) (orders.Order, error) {
+		o, again, err := s.Service.Claim(id, key)
+		replayed = again
+		return o, err
+	}); ok {
+		if replayed {
+			w.Header().Set("Idempotent-Replayed", "true")
+		}
 		writeJSON(w, 200, s.view(o))
 	}
 }

@@ -3,11 +3,13 @@ package orders_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -140,20 +142,20 @@ func TestSyncWhenMidtransFails(t *testing.T) {
 func TestClaimOnlyOnce(t *testing.T) {
 	r := newRig(t)
 	o := r.create(t)
-	if _, err := r.svc.Claim(o.ID); !errors.Is(err, orders.ErrNotPaid) {
+	if _, _, err := r.svc.Claim(o.ID, ""); !errors.Is(err, orders.ErrNotPaid) {
 		t.Fatalf("an unpaid order cannot be claimed, got %v", err)
 	}
 	r.fake.SetState(o.ID, "settlement")
 	if _, err := r.svc.Sync(ctx, o.ID); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := r.svc.Claim(o.ID); err != nil || got.Status != orders.Claimed {
+	if got, _, err := r.svc.Claim(o.ID, ""); err != nil || got.Status != orders.Claimed {
 		t.Fatalf("got %+v %v", got, err)
 	}
-	if _, err := r.svc.Claim(o.ID); !errors.Is(err, orders.ErrAlreadyClaimed) {
+	if _, _, err := r.svc.Claim(o.ID, ""); !errors.Is(err, orders.ErrAlreadyClaimed) {
 		t.Fatalf("a second fill for one payment, got %v", err)
 	}
-	if _, err := r.svc.Claim("ff-unknown"); !errors.Is(err, orders.ErrNotFound) {
+	if _, _, err := r.svc.Claim("ff-unknown", ""); !errors.Is(err, orders.ErrNotFound) {
 		t.Fatalf("got %v", err)
 	}
 	r.fake.SetState(o.ID, "refund")
@@ -305,5 +307,63 @@ func TestSaveFailureIsReported(t *testing.T) {
 	}
 	if tx, _ := r.fake.Tx(o.ID); tx.State == "" {
 		t.Fatal("fake lost the transaction")
+	}
+}
+
+func TestClaimIsIdempotentForTheSameKey(t *testing.T) {
+	r := newRig(t)
+	o := r.create(t)
+	r.fake.SetState(o.ID, "settlement")
+	if _, err := r.svc.Sync(ctx, o.ID); err != nil {
+		t.Fatal(err)
+	}
+	first, replayed, err := r.svc.Claim(o.ID, "key-one-aaaa")
+	if err != nil || replayed || first.Status != orders.Claimed {
+		t.Fatalf("the first claim wins: %+v replayed=%v %v", first, replayed, err)
+	}
+	again, replayed, err := r.svc.Claim(o.ID, "key-one-aaaa")
+	if err != nil || !replayed || again.Status != orders.Claimed || !again.ClaimedAt.Equal(first.ClaimedAt) {
+		t.Fatalf("the same key after a lost answer gets the same success: %+v replayed=%v %v", again, replayed, err)
+	}
+	if _, _, err := r.svc.Claim(o.ID, "key-two-bbbb"); !errors.Is(err, orders.ErrAlreadyClaimed) {
+		t.Fatalf("another key is another claim: %v", err)
+	}
+	if _, _, err := r.svc.Claim(o.ID, ""); !errors.Is(err, orders.ErrAlreadyClaimed) {
+		t.Fatalf("no key is no proof: %v", err)
+	}
+}
+
+func TestClaimRaceHasOneWinner(t *testing.T) {
+	r := newRig(t)
+	o := r.create(t)
+	r.fake.SetState(o.ID, "settlement")
+	if _, err := r.svc.Sync(ctx, o.ID); err != nil {
+		t.Fatal(err)
+	}
+	const n = 16
+	var wins, replays, refused int32
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			key := "same-key-0001"
+			if i%2 == 1 { // half of the callers use a different key
+				key = fmt.Sprintf("other-key-%04d", i)
+			}
+			_, replayed, err := r.svc.Claim(o.ID, key)
+			switch {
+			case err != nil:
+				atomic.AddInt32(&refused, 1)
+			case replayed:
+				atomic.AddInt32(&replays, 1)
+			default:
+				atomic.AddInt32(&wins, 1)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if wins != 1 {
+		t.Fatalf("exactly one claim may win, got %d (replays %d, refused %d)", wins, replays, refused)
 	}
 }

@@ -19,7 +19,7 @@ constexpr size_t MAX_BODY = 4096;  // the server's answers are a few hundred byt
 // answers there are no requests at all.
 class EspHttp : public pay::Http {
 public:
-  pay::Reply send(const char *method, const char *path, const char *body) override {
+  pay::Reply send(const char *method, const char *path, const char *body, const char *idempotencyKey) override {
     if (!online() || time(nullptr) < 1700000000) return {};
     tls_.useBuiltinCACertBundle();
     tls_.setHandshakeTimeout(8);
@@ -30,6 +30,7 @@ public:
     if (!http_.begin(tls_, String(BACKEND_URL) + path)) return {};
     http_.addHeader("X-Device-Key", DEVICE_KEY);
     http_.addHeader("Content-Type", "application/json");
+    if (idempotencyKey && *idempotencyKey) http_.addHeader("Idempotency-Key", idempotencyKey);
     const int status = body ? http_.sendRequest(method, reinterpret_cast<uint8_t *>(const_cast<char *>(body)), strlen(body))
                             : http_.sendRequest(method, static_cast<uint8_t *>(nullptr), 0);
     pay::Reply reply;
@@ -52,6 +53,11 @@ pay::Client client(
       if (level == 2) logger::error("PAY", "%s", message);
       else if (level == 1) logger::warn("PAY", "%s", message);
       else logger::info("PAY", "%s", message);
+    },
+    // 128 random bits from the hardware generator (it is true random once WiFi is on)
+    [](char *out, size_t size) {
+      snprintf(out, size, "%08lx%08lx%08lx%08lx", static_cast<unsigned long>(esp_random()), static_cast<unsigned long>(esp_random()),
+               static_cast<unsigned long>(esp_random()), static_cast<unsigned long>(esp_random()));
     });
 
 // One task does all the network work, so the screen never waits for a server.

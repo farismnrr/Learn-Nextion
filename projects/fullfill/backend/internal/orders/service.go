@@ -3,6 +3,7 @@ package orders
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"log/slog"
@@ -229,26 +230,37 @@ func (s *Service) Cancel(ctx context.Context, id string) (Order, error) {
 
 // Claim turns a paid order into a claimed one, exactly once. The dispenser calls it right
 // before it opens the valve, so a reboot or a replay can never fill twice for one payment.
-func (s *Service) Claim(id string) (Order, error) {
+//
+// The dispenser sends an idempotency key with the claim. If the answer is lost on the way back it
+// asks again with the same key and gets the same success (replayed is true): the order is not used
+// up a second time, and the dispenser learns that its first claim went through. A different key, or
+// none, on an order that is already claimed is refused.
+func (s *Service) Claim(id, key string) (o Order, replayed bool, err error) {
 	var result error
 	now := s.now()
-	o, err := s.store.Update(id, func(o *Order) bool {
+	o, err = s.store.Update(id, func(o *Order) bool {
 		switch o.Status {
 		case Paid:
-			o.Status, o.ClaimedAt = Claimed, now
+			o.Status, o.ClaimedAt, o.ClaimKey = Claimed, now, key
 			return true
 		case Claimed:
-			result = ErrAlreadyClaimed
+			if key != "" && subtle.ConstantTimeCompare([]byte(key), []byte(o.ClaimKey)) == 1 {
+				replayed = true
+			} else {
+				result = ErrAlreadyClaimed
+			}
 		default:
 			result = ErrNotPaid
 		}
 		return false
 	})
 	if err != nil {
-		return o, err
+		return o, false, err
 	}
-	if result == nil {
+	if result == nil && !replayed {
 		s.log.Info("order claimed", "order", id)
+	} else if replayed {
+		s.log.Info("order claim replayed", "order", id)
 	}
-	return o, result
+	return o, replayed, result
 }

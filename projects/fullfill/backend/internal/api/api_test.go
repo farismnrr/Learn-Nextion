@@ -27,6 +27,7 @@ const (
 )
 
 type rig struct {
+	last http.Header // headers of the last answer
 	h    http.Handler
 	fake *midtranstest.Fake
 	mu   sync.Mutex
@@ -68,6 +69,7 @@ func (r *rig) call(method, path, key, body string, hdr ...string) (int, map[stri
 	}
 	w := httptest.NewRecorder()
 	r.h.ServeHTTP(w, req)
+	r.last = w.Header()
 	var out map[string]any
 	_ = json.Unmarshal(w.Body.Bytes(), &out)
 	return w.Code, out
@@ -322,5 +324,39 @@ func TestBodyIsLimited(t *testing.T) {
 	r := newRig(t, false)
 	if code, _ := r.call("POST", "/v1/midtrans/notification", "", strings.Repeat("x", 100<<10)); code != 400 {
 		t.Fatalf("an oversized body must be refused, got %d", code)
+	}
+}
+
+func TestClaimWithAKeyCanBeAskedAgainAfterALostAnswer(t *testing.T) {
+	r := newRig(t, false)
+	_, o := r.call("POST", "/v1/orders", key1, "")
+	id := o["id"].(string)
+	r.fake.SetState(id, "settlement")
+	r.add(5 * time.Second)
+	r.call("GET", "/v1/orders/"+id, key1, "") // the poll that sees it paid
+
+	path := "/v1/orders/" + id + "/claim"
+	if code, c := r.call("POST", path, key1, "", "Idempotency-Key", "bad key!"); code != 400 || c["error"] != "bad_request" {
+		t.Fatalf("a key with odd characters is refused before anything is used: %d %v", code, c)
+	}
+	if code, _ := r.call("POST", path, key1, "", "Idempotency-Key", "short"); code != 400 {
+		t.Fatalf("too short: %d", code)
+	}
+	if code, _ := r.call("POST", path, key1, "", "Idempotency-Key", strings.Repeat("a", 65)); code != 400 {
+		t.Fatalf("too long: %d", code)
+	}
+	code, first := r.call("POST", path, key1, "", "Idempotency-Key", "claim-0001-aaaa")
+	if code != 200 || first["status"] != "claimed" || r.last.Get("Idempotent-Replayed") != "" {
+		t.Fatalf("the first claim: %d %v %v", code, first, r.last)
+	}
+	code, again := r.call("POST", path, key1, "", "Idempotency-Key", "claim-0001-aaaa")
+	if code != 200 || again["status"] != "claimed" || r.last.Get("Idempotent-Replayed") != "true" {
+		t.Fatalf("the same key gets the same success, marked as a replay: %d %v %v", code, again, r.last)
+	}
+	if code, c := r.call("POST", path, key1, "", "Idempotency-Key", "claim-0002-bbbb"); code != 409 || c["error"] != "already_claimed" {
+		t.Fatalf("another key is refused: %d %v", code, c)
+	}
+	if code, _ := r.call("POST", path, key2, "", "Idempotency-Key", "claim-0001-aaaa"); code != 404 {
+		t.Fatalf("another dispenser cannot replay it, it does not even see the order: %d", code)
 	}
 }
