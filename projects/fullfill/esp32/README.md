@@ -78,6 +78,23 @@ board's name and private addresses. `./ota.sh` already checks the board against 
 Upgrading from a firmware without HTTPS: upload the new `firmware.bin` once through the old page at
 `http://fullfill.local`, then open `https://fullfill.local`.
 
+## Real payments
+
+Set `BACKEND_URL` (`https://...`, the Go backend in `../backend`) and `DEVICE_KEY` (the part after `fullfill-01:` in the
+server's `DEVICE_KEYS`) in `include/secrets.h` (see `secrets.example.h`). Then **Mulai** makes a real Midtrans QRIS order:
+
+- the QR on the Nextion and the console is the `qr_string` of that order; the screen waits until the server says `paid`
+  (polled every 2 s), and a QR that runs out ends in the expired screen;
+- right before the water runs the payment is **claimed** on the server, once: a refused or unanswered claim is a device error
+  and nothing is poured;
+- cancelling an unpaid order cancels it on the server; cancelling a **paid** one cannot, it is logged as needing a refund;
+- TLS is checked against the core's Mozilla bundle and needs the clock, so nothing is sent before NTP answers.
+
+With either left empty the transaction stays the simulation that "pays" by itself after 6 s.
+
+The Nextion has no QR component, so the firmware draws the modules as `fill` rectangles over the white tile of the payment
+page. It switches the line to 115200 baud with `bauds=` (not saved by the display) while it draws, then back to 9600.
+
 ## Layout
 
 | Path | What it is |
@@ -87,7 +104,9 @@ Upgrading from a firmware without HTTPS: upload the new `firmware.bin` once thro
 | `src/web.*` | HTTPS server, routes and over-the-air updates |
 | `certs.py`, `lib/httputil/` | certificates; login check and redirect target |
 | `src/logger.*`, `lib/devlog/` | the device log |
-| `lib/txsim/` | the simulated water-fill transaction (13 states) |
+| `lib/txsim/` | the water-fill transaction (13 states); simulated, or following the payment server when one is attached |
+| `lib/payclient/`, `src/payment.*` | the real payment: order, poll, claim and cancel against the Go backend; `src/payment.cpp` is the HTTPS client and the network task |
+| `lib/qrcode/` | QR encoder (byte mode, level L, versions 1 to 14), checked module for module against `segno` (`test/gen_qr_vectors.py`) |
 | `src/telemetry.*` | figures for "Informasi perangkat" |
 | `src/ota_health.*` | keeping or rolling back a new firmware |
 | `web/src/` | the console page; `web/build.py` gzips it into `src/web_page.h` before each build |
@@ -132,6 +151,7 @@ cannot add that header.
 |---|---|
 | `GET /status` | display, network, uptime, reset reason, last upload, `device` figures |
 | `GET /tx` | the simulated transaction: state, the display's texts (`label`, `head`, `detail`, `body`, `body2`, `value`), step, readings, what the footer buttons do |
+| `GET /qr` | the payment QR as `{id, rows}`, rows of `0`/`1`; `{id: 0, rows: []}` when there is none. `GET /tx` has `sim:false`, `qrid` and `qrleft` while a real server is attached |
 | `GET /logs?since=N` | up to 40 log lines numbered `N` or later: `{boot, next, lost, lines}` |
 | `POST /tx?cmd=` | `start`, `cancel`, `pause`, `resume`, `end`, `expire`, `fault`; or `?channel=panas\|normal\|dingin` (idle only). 409 when not allowed now |
 | `POST /tft?baud=` | new display file; the body is the file |

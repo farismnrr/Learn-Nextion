@@ -109,6 +109,7 @@ function channel(layer,name){
 
 /* ── the small screen: the display's, drawn from what the display is shown ─────── */
 const MINI=JSON.parse($('mini').textContent);
+let live={id:0,rows:[]};   // the real payment code, once the board has made it
 const INK={
   dark:{text:'#F5F7FA',muted:'#A7B0B7',green:'#40D99A',amber:'#E6BA6B',coral:'#E46D70',card:'#1B1F24',tile:'#20343D',yes:'#60D5EF',onYes:'#08090B'},
   light:{text:'#152A3B',muted:'#526575',green:'#168457',amber:'#B7791F',coral:'#D04449',card:'#DFE8EE',tile:'#D2E7F1',yes:'#087EA4',onYes:'#FFFFFF'}};
@@ -122,10 +123,12 @@ function wrapped(text,limit=17){
   }
   return [...out,line].filter(Boolean);
 }
+// The payment code on its white tile, laid out as the display lays it: modules as big as fit, at least 3 px
 function qr(rows){
-  const n=rows.length, size=(n+4)*7, x0=476+(284-size)/2, y0=84+(304-size)/2;
-  let s=`<rect x="${x0}" y="${y0}" width="${size}" height="${size}" rx="14" fill="#fff"/>`;
-  rows.forEach((row,y)=>{for(const m of row.matchAll(/1+/g))s+=`<rect x="${x0+(2+m.index)*7}" y="${y0+(2+y)*7}" width="${m[0].length*7}" height="7" fill="#0A1620"/>`});
+  const n=rows.length, px=n?Math.max(3,Math.min(12,Math.floor(260/(n+6)))):0, side=Math.max(240,(n+6)*px);
+  const x0=476+(284-side)/2, y0=84+(304-side)/2, ox=476+(284-n*px)/2, oy=84+(304-n*px)/2;
+  let s=`<rect x="${x0}" y="${y0}" width="${side}" height="${side}" rx="14" fill="#fff"/>`;
+  rows.forEach((row,y)=>{for(const m of row.matchAll(/1+/g))s+=`<rect x="${ox+m.index*px}" y="${oy+y*px}" width="${m[0].length*px}" height="${px}" fill="#0A1620"/>`});
   return s;
 }
 function orb(percent,theme){
@@ -157,7 +160,7 @@ function miniScreen(t,theme,now){
     s+=`<rect x="48" y="285" width="${392*t.percent/100}" height="8" rx="4" fill="${t.percent<=50?c.coral:t.percent<=75?c.amber:c.green}"/>`;
     return s+say(48,379,23,c.text,t.body)+say(48,408,23,c.muted,t.body2);
   }
-  s+=t.art==='qr'?qr(MINI.qr):`<image href="${m[t.art]}" x="476" y="84" width="284" height="304"/>`;
+  s+=t.art==='qr'?qr(t.sim===false?(live.id===t.qrid?live.rows:[]):MINI.qr):`<image href="${m[t.art]}" x="476" y="84" width="284" height="304"/>`;
   const done=t.key==='remove';
   s+=say(48,131,27,done?c.green:c.muted,t.label);
   const head=t.key==='weigh_final'?[t.head.split(' ')[0],t.head.split(' ').slice(1).join(' ')]:wrapped(t.head);
@@ -172,7 +175,7 @@ function miniScreen(t,theme,now){
 }
 function screen(layer,t){
   const theme=document.documentElement.dataset.theme, now=new Date();
-  const sig=[t.key,t.percent,t.body,t.body2,t.value,theme,now.getHours()*60+now.getMinutes()].join('|');
+  const sig=[t.key,t.percent,t.body,t.body2,t.value,theme,t.qrid,live.id,now.getHours()*60+now.getMinutes()].join('|');
   if(layer.sig===sig)return;
   layer.sig=sig;
   layer.querySelector('.mini').innerHTML=miniScreen(t,theme,now);   // our own pieces, texts escaped
@@ -226,6 +229,7 @@ function showScene(t){
 function transaction(t){
   last=t;
   showScene(t);
+  liveCode(t);
   all('#steps li').forEach((li,i)=>{
     const state=i+1<t.step?'done':i+1===t.step?'active':'todo';
     li.dataset.state=state;
@@ -251,6 +255,18 @@ function transaction(t){
   }
   // what can be tried: a payment can lapse, a running step can fail
   all('.try [data-cmd]').forEach(b=>b.disabled=b.dataset.cmd==='expire'?t.state!==1:!((t.state>=2&&t.state<=8)||t.state===11));
+}
+
+// A payment made by the real server: its code comes apart from the state, once per order.
+let asking=0;   // the order whose code is on its way
+async function liveCode(t){
+  if(t.sim!==false||!t.qrid||live.id===t.qrid||asking===t.qrid)return;
+  asking=t.qrid;
+  try{
+    live=await get('/qr');
+    showScene(last);
+  }catch(e){}
+  asking=0;
 }
 
 async function tx(){

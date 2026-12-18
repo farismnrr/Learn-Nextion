@@ -2,6 +2,8 @@
 
 #include <time.h>
 
+#include <algorithm>
+
 #include "config.h"
 
 namespace {
@@ -66,6 +68,23 @@ void change(Nextion &display, const char *object, const char *value, char (&show
   if (!strncmp(shown, value, N - 1)) return;
   snprintf(shown, N, "%s", value);
   display.text(object, value);
+}
+
+// The art box of the payment page (build_hmi.py page_pay: pQR) and the colours of the QR in RGB565:
+// the code is dark ink on white in either theme, like the placeholder picture.
+constexpr int ART_X = 476, ART_Y = 84, ART_W = 284, ART_H = 304;
+constexpr int TILE_MIN = 240, TILE_MAX = 260;  // the white tile is at least this wide: it covers the placeholder picture's own
+constexpr int WHITE = 65535, INK_DARK = 0x0841, INK_LIGHT = 0x1147;
+
+void fill(Nextion &display, int x, int y, int w, int h, int color) {
+  char line[48];
+  snprintf(line, sizeof(line), "fill %d,%d,%d,%d,%d", x, y, w, h, color);
+  display.cmd(line);
+}
+
+// The white tile, centred in the art box.
+void tile(Nextion &display, int side) {
+  fill(display, ART_X + (ART_W - side) / 2, ART_Y + (ART_H - side) / 2, side, side, WHITE);
 }
 
 }  // namespace
@@ -139,17 +158,14 @@ void View::show(const txsim::Snapshot &s) {
       nextion_.cmd("page 0");
       drawReady();
       break;
-    case State::Payment: {
-      char head[64];
-      wrap(s.head, head, sizeof(head), HEAD_LINE);
+    case State::Payment:
       nextion_.cmd("page 5");
       nextion_.text("vLabel", s.label);
-      nextion_.text("vHead", head);
-      nextion_.text("vBody", s.body);
-      nextion_.text("vBody2", s.body2);
+      payment(s);
       header();
+      if (s.live) tile(nextion_, TILE_MIN);  // not the sample picture's code: the real one comes with the server's answer
+      qrSerial_ = 0;
       break;
-    }
     case State::Dispensing:
       percent_ = s.percent;
       nextion_.cmd("page 4");
@@ -175,7 +191,49 @@ void View::show(const txsim::Snapshot &s) {
   }
 }
 
-void View::sync(const txsim::Snapshot &s) {
+// The words beside the code.
+void View::payment(const txsim::Snapshot &s) {
+  char head[64];
+  wrap(s.head, head, sizeof(head), HEAD_LINE);
+  nextion_.text("vHead", head);
+  nextion_.text("vBody", s.body);
+  nextion_.text("vBody2", s.body2);
+}
+
+// The QR modules as dark rectangles on the white tile. Each rectangle takes the run of dark modules
+// to its right and the rows below that are dark under the whole run: about a fifth of the commands
+// of one per module, which matters on a 115200 baud line.
+void View::drawQr(const qr::Code &code) {
+  const int n = code.size();
+  const int quiet = 3;
+  const int px = std::max(3, std::min(TILE_MAX / (n + 2 * quiet), 12));
+  const int side = std::max(TILE_MIN, (n + 2 * quiet) * px);
+  const int ink = nextion_.light() ? INK_LIGHT : INK_DARK;
+  const int x0 = ART_X + (ART_W - n * px) / 2, y0 = ART_Y + (ART_H - n * px) / 2;
+  uint8_t done[(qr::MAX_SIZE * qr::MAX_SIZE + 7) / 8] = {};  // modules a rectangle already covers
+  auto covered = [&](int x, int y) { return done[(y * n + x) >> 3] >> ((y * n + x) & 7) & 1; };
+  nextion_.bulk(true);
+  tile(nextion_, side);
+  int sent = 0;
+  for (int y = 0; y < n; y++) {
+    for (int x = 0; x < n; x++) {
+      if (!code.dark(x, y) || covered(x, y)) continue;
+      int end = x + 1;
+      while (end < n && code.dark(end, y) && !covered(end, y)) end++;
+      int rows = 1;
+      for (bool same = true; same && y + rows < n; rows += same) {
+        for (int i = x; i < end && same; i++) same = code.dark(i, y + rows) && !covered(i, y + rows);
+      }
+      for (int j = y; j < y + rows; j++)
+        for (int i = x; i < end; i++) done[(j * n + i) >> 3] |= 1 << ((j * n + i) & 7);
+      fill(nextion_, x0 + x * px, y0 + y * px, (end - x) * px, rows * px, ink);
+      if (++sent % 8 == 0) delay(1);  // lets the display keep up
+    }
+  }
+  nextion_.bulk(false);
+}
+
+void View::sync(const txsim::Snapshot &s, const txsim::Machine *machine) {
   if (!shown_ || s.state != state_) return show(s);
   if (s.state == txsim::State::Home) {
     if (millis() - lastTick_ >= 400) {
@@ -187,6 +245,15 @@ void View::sync(const txsim::Snapshot &s) {
   if (s.state == txsim::State::Dispensing && s.percent != percent_) {
     percent_ = s.percent;
     nextion_.num("ProgBar01.val", percent_);
+  }
+  if (s.state == txsim::State::Payment && s.live && s.qrSerial != qrSerial_ && machine) {
+    qr::Code code;
+    if (machine->qr(code)) {  // a new order: its words and its code
+      qrSerial_ = s.qrSerial;
+      payment(s);
+      drawQr(code);
+      lastTick_ = millis();
+    }
   }
   clock();
 }

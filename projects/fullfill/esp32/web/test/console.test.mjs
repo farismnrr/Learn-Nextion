@@ -42,7 +42,8 @@ const reset = () => {
   board = {
     boot: 1, mode: 'auto', posts: [], polls: 0, lost: 0,
     status: {},           // fields that replace the normal answer
-    statusCode: 200, logsCode: 200, txCode: 200,
+    statusCode: 200, logsCode: 200, txCode: 200, qrCode: 200, qrAsked: 0,
+    qr: { id: 0, rows: [] },
     tx: { ...HOME },
     after: {},            // what a press changes in the transaction
     press: 'ok',          // or 409, or 'drop'
@@ -69,6 +70,7 @@ const server = http.createServer((q, r) => {
                     ...board.status });
     }
     if (url.pathname === '/tx') { r.statusCode = board.txCode; return json(board.tx); }
+    if (url.pathname === '/qr') { board.qrAsked++; r.statusCode = board.qrCode; return json(board.qr); }
     r.statusCode = board.logsCode;
     const since = Number(url.searchParams.get('since'));
     const lines = board.lines.filter(l => l[0] >= since).slice(0, 40);
@@ -110,7 +112,10 @@ beforeEach(() => { reset(); errors.length = 0; });
 
 const pages = [];
 afterEach(async () => {
-  for (const page of pages.splice(0)) await coverage.add(await page.coverage.stopJSCoverage());
+  for (const page of pages.splice(0)) {
+    await coverage.add(await page.coverage.stopJSCoverage());
+    await page.close();   // a page left open keeps polling the stand-in board and disturbs the next test
+  }
 });
 
 async function open(width = 1440, colorScheme = 'dark', { prepare, hash = '', waitForLog = true } = {}) {
@@ -351,6 +356,40 @@ test('she stands at the lit slot while she is at the machine, so her hand and tu
   assert.equal(await shift(), 'translateX(77.7px)');
   await show(page, state(0, { channel: 'dingin' }));                 // away from the machine she stays where she was drawn
   assert.equal(await page.locator('#scene .layer:last-child g[id$="person"].slot').count(), 0);
+});
+
+test('a real payment draws the code the board made, once per order', async () => {
+  const page = await open();
+  let asked = 0;   // this page's own requests: pages left open by earlier tests ask the stand-in board too
+  page.on('request', r => { if (new URL(r.url()).pathname === '/qr') asked++; });
+  const rects = () => page.locator('#scene .mini rect[fill="#0A1620"]').count();
+  const rows = ['1110111', '1010101', '1110111', '0001000', '1110111', '1010101', '1110111'];
+  const pay = (qrid, extra = {}) => state(1, { sim: false, qrid, art: 'qr', label: 'Pembayaran QRIS', head: 'Pindai QR untuk membayar', body: 'Rp 2.000', ...extra });
+  await show(page, pay(0, { head: 'Menyiapkan pembayaran' }));
+  assert.equal(await rects(), 0);                                     // no code yet: a blank tile, not the sample
+  assert.equal(await page.locator('#scene .mini rect[fill="#fff"]').count(), 1);
+  assert.equal(asked, 0);
+  board.qr = { id: 4, rows };
+  await show(page, pay(4));
+  await page.waitForFunction(() => document.querySelectorAll('#scene .mini rect[fill="#0A1620"]').length > 0);
+  const modules = await page.$$eval('#scene .mini rect[fill="#0A1620"]', e => e.map(r => [r.getAttribute('x'), r.getAttribute('y'), r.getAttribute('width'), r.getAttribute('height')]));
+  assert.equal(modules.length, 17);                                   // the runs of dark modules, row by row
+  assert.deepEqual(modules[0].slice(2), ['36', '12']);                // modules 12 px wide: a small code is drawn big
+  assert.equal(asked, 1);
+  await pollNow(page);
+  await new Promise(done => setTimeout(done, 300));
+  assert.equal(asked, 1);                                              // the same order is not fetched again
+  board.qr = { id: 5, rows: rows.slice(0, 5).map(r => r.slice(0, 5)) };
+  await show(page, pay(5));
+  await page.waitForFunction(() => document.querySelectorAll('#scene .mini rect[fill="#0A1620"]').length === 10);
+  assert.equal(asked, 2);
+  await show(page, pay(0, { head: 'Menyiapkan pembayaran' }));         // the next customer: the old code is gone at once
+  assert.equal(await rects(), 0);
+  board.qrCode = 500;                                                   // a board that cannot answer leaves a blank tile
+  await show(page, pay(6));
+  while (asked < 3) await new Promise(done => setTimeout(done, 20));   // it asked, and was refused
+  await settled(page);
+  assert.equal(await rects(), 0);
 });
 
 test('the small screen draws what the Nextion shows', async () => {
@@ -654,7 +693,10 @@ test('the header the board serves is this page, gzipped', () => {
 
 // Keep last: it judges what all the tests above made the page run.
 test('the tests run every line and function of the page', async () => {
-  for (const page of pages.splice(0)) await coverage.add(await page.coverage.stopJSCoverage());
+  for (const page of pages.splice(0)) {
+    await coverage.add(await page.coverage.stopJSCoverage());
+    await page.close();   // a page left open keeps polling the stand-in board and disturbs the next test
+  }
   const { summary } = await coverage.generate();
   for (const metric of ['bytes', 'functions', 'lines']) assert.equal(summary[metric].pct, 100, metric);
   assert.ok(summary.branches.pct >= 98, `branches ${summary.branches.pct}%`);

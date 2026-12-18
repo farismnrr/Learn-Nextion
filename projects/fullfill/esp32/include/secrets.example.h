@@ -7,3 +7,9 @@
 
 // Protects the web page (user "admin") and the fallback access point. At least 8 characters.
 #define ADMIN_PASSWORD "change-me-please"
+
+// Real payments: the address of the payment server and this dispenser's key (the part after
+// "fullfill-01:" in the server's DEVICE_KEYS). Leave BACKEND_URL empty to keep the simulation,
+// where the customer "pays" by itself after a few seconds.
+#define BACKEND_URL ""
+#define DEVICE_KEY ""

@@ -75,6 +75,15 @@ void Nextion::readTheme() {
   light_ = false;
 }
 
+void Nextion::bulk(bool on) {
+  if (uploading_ || on == bulk_ || !connected()) return;
+  bulk_ = on;
+  cmd(on ? "bauds=115200" : "bauds=9600");
+  setBaud(on ? 115200 : 9600);
+  delay(30);  // the display takes the new rate after the command
+  drain();
+}
+
 void Nextion::cmd(const char *command) {
   if (uploading_) return;
   port_.print(command);

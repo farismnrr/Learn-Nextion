@@ -60,6 +60,9 @@ uint32_t lasts(State s) {
   }
 }
 
+// A real payment gives up on the server after this long, in ms.
+constexpr uint32_t CONNECT_MS = 25000, CLAIM_MS = 15000;
+
 State after(State s) {
   switch (s) {
     case State::Payment: return State::Paid;
@@ -99,6 +102,7 @@ void Machine::enter(State next, uint32_t now) {
   const Info &info = INFO[static_cast<int>(next)];
   if (info.step >= 0) step_ = info.step;
   if (next == State::WeighInitial) tumbler_ = true;
+  claiming_ = false;
   if (next == State::Home || next == State::Payment || next == State::Reset || next == State::Expired) {
     tumbler_ = false;
     water_ = 0;
@@ -119,8 +123,47 @@ void Machine::tick(uint32_t now) {
     }
     return;
   }
+  if (payer_ && state_ == State::Payment) return watchPayment(now);
   const uint32_t limit = lasts(state_);
-  if (limit && now - entered_ >= limit) enter(after(state_), now);
+  if (!limit || now - entered_ < limit) return;
+  if (state_ == State::ReadyFill && payer_ && !claimed(now)) return;  // the payment is used up first
+  enter(after(state_), now);
+}
+
+void Machine::fault(const char *why, uint32_t now) {
+  snprintf(why_, sizeof(why_), "%s", why);
+  if (payer_) payer_->cancel();
+  note(2, std::string("Pembayaran: ") + why);
+  enter(State::DeviceError, now);
+}
+
+// The customer pays on the phone: follow what the payment server says.
+void Machine::watchPayment(uint32_t now) {
+  switch (payer_->phase()) {
+    case Payer::Phase::Paid: return enter(State::Paid, now);
+    case Payer::Phase::Expired: return enter(State::Expired, now);
+    case Payer::Phase::Failed: return fault(payer_->failure(), now);
+    case Payer::Phase::Connecting:
+      if (now - entered_ >= CONNECT_MS) fault("Server pembayaran tidak menjawab", now);
+      return;
+    default: return;
+  }
+}
+
+// Called while ready to pour: asks the server to use the payment (once) and waits for its answer.
+bool Machine::claimed(uint32_t now) {
+  if (!claiming_) {
+    claiming_ = true;
+    payer_->claim();
+    entered_ = now;  // the wait for the answer has its own clock
+  }
+  switch (payer_->claimState()) {
+    case Payer::Claim::Granted: return true;
+    case Payer::Claim::Refused: fault("Pembayaran tidak dapat dipakai", now); return false;
+    default:
+      if (now - entered_ >= CLAIM_MS) fault("Server pembayaran tidak menjawab", now);
+      return false;
+  }
 }
 
 bool Machine::command(const char *name, uint32_t now) {
@@ -134,14 +177,23 @@ bool Machine::command(const char *name, uint32_t now) {
                   : strcmp(name, "fault") == 0  ? within(s, State::Paid, State::Remove) || s == State::Pause
                                                 : false;
   if (!is) return false;
-  if (strcmp(name, "start") == 0) enter(State::Payment, now);
-  else if (strcmp(name, "cancel") == 0) {
+  if (strcmp(name, "start") == 0) {
+    *why_ = 0;
+    enter(State::Payment, now);
+    if (payer_) payer_->begin();
+  } else if (strcmp(name, "cancel") == 0) {
     note(1, "Transaksi dibatalkan");
+    if (payer_) payer_->cancel();
     enter(State::Reset, now);
   } else if (strcmp(name, "pause") == 0) enter(State::Pause, now);
   else if (strcmp(name, "resume") == 0) enter(State::Dispensing, now);
-  else if (strcmp(name, "expire") == 0) enter(State::Expired, now);
-  else if (strcmp(name, "fault") == 0) enter(State::DeviceError, now);
+  else if (strcmp(name, "expire") == 0) {
+    if (payer_) payer_->cancel();
+    enter(State::Expired, now);
+  } else if (strcmp(name, "fault") == 0) {
+    if (payer_) payer_->cancel();
+    enter(State::DeviceError, now);
+  }
   else enter(s == State::Pause ? State::WeighFinal : State::Reset, now);  // end
   return true;
 }
@@ -178,9 +230,22 @@ Snapshot Machine::snapshot() const {
   s.command = info.command;
   s.alt = info.alt;
   s.altCommand = info.altCommand;
+  s.live = payer_ != nullptr;
+  if (payer_) {
+    s.qrSerial = payer_->qrSerial();
+    s.qrLeft = payer_->secondsLeft();
+  }
   if (state_ == State::Payment) {
-    snprintf(s.body, sizeof(s.body), "Rp %d.%03d", PRICE / 1000, PRICE % 1000);
+    const int price = payer_ && payer_->amount() > 0 ? payer_->amount() : PRICE;
+    snprintf(s.body, sizeof(s.body), "Rp %d.%03d", price / 1000, price % 1000);
     snprintf(s.body2, sizeof(s.body2), "%s, %d ml", CHANNEL_NAME[static_cast<int>(channel_)], TUMBLER_ML);
+    if (payer_ && s.qrSerial == 0) {  // no QR to pay with yet: say so instead of showing a picture
+      s.head = "Menyiapkan pembayaran";
+      snprintf(s.body, sizeof(s.body), "Mohon tunggu sebentar.");
+    }
+  } else if (state_ == State::DeviceError && *why_) {
+    snprintf(s.body, sizeof(s.body), "%s", why_);
+    snprintf(s.body2, sizeof(s.body2), "%s", "");
   } else {
     snprintf(s.body, sizeof(s.body), "%s", info.body);
     snprintf(s.body2, sizeof(s.body2), "%s", info.body2);
@@ -198,13 +263,14 @@ Snapshot Machine::snapshot() const {
 size_t Machine::json(char *out, size_t size) const {
   const Snapshot s = snapshot();
   const int n = snprintf(out, size,
-                         "{\"sim\":true,\"state\":%d,\"key\":\"%s\",\"art\":\"%s\",\"label\":\"%s\",\"head\":\"%s\","
+                         "{\"sim\":%s,\"state\":%d,\"key\":\"%s\",\"art\":\"%s\",\"label\":\"%s\",\"head\":\"%s\","
                          "\"detail\":\"%s\",\"body\":\"%s\",\"body2\":\"%s\",\"value\":\"%s\",\"step\":%d,\"channel\":\"%s\","
                          "\"target\":%d,\"percent\":%d,\"price\":%d,\"ir\":%s,\"payment\":\"%s\",\"gross\":%d,\"water\":%d,"
-                         "\"pwm\":%d,\"valve\":\"%s\",\"action\":\"%s\",\"command\":\"%s\",\"alt\":\"%s\",\"altCommand\":\"%s\"}",
-                         static_cast<int>(s.state), s.key, s.art, s.label, s.head, s.detail, s.body, s.body2, s.value, s.step,
+                         "\"pwm\":%d,\"valve\":\"%s\",\"action\":\"%s\",\"command\":\"%s\",\"alt\":\"%s\",\"altCommand\":\"%s\","
+                         "\"qrid\":%u,\"qrleft\":%d}",
+                         s.live ? "false" : "true", static_cast<int>(s.state), s.key, s.art, s.label, s.head, s.detail, s.body, s.body2, s.value, s.step,
                          CHANNEL[static_cast<int>(s.channel)], TUMBLER_ML, s.percent, PRICE, s.ir ? "true" : "false", s.payment,
-                         s.gross, s.water, s.pwm, s.valve, s.action, s.command, s.alt, s.altCommand);
+                         s.gross, s.water, s.pwm, s.valve, s.action, s.command, s.alt, s.altCommand, static_cast<unsigned>(s.qrSerial), s.qrLeft);
   return n < 0 ? 0 : (static_cast<size_t>(n) < size ? static_cast<size_t>(n) : size - 1);
 }
 

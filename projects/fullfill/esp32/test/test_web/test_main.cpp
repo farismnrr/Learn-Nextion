@@ -67,7 +67,7 @@ void setUp() {
 void tearDown() {}
 
 void test_nothing_is_served_without_the_password() {
-  const char *routes[] = {"/", "/status", "/logs", "/tx"};
+  const char *routes[] = {"/", "/status", "/logs", "/tx", "/qr"};
   for (const char *route : routes) {
     const fake::Exchange x = get(route, {});
     TEST_ASSERT_EQUAL_STRING("401 Unauthorized", x.status.c_str());
@@ -196,6 +196,39 @@ void test_the_simulated_transaction_is_shown_and_driven() {
   TEST_CONTAINS("\"key\":\"reset\"", x.response);
   simulation().tick(fake::clock_ms + 3000);  // and the board is ready again
   TEST_ASSERT_EQUAL(txsim::State::Home, simulation().state());
+}
+
+struct WebPayer : txsim::Payer {
+  uint16_t serial = 0;
+  Phase phase() override { return Phase::Waiting; }
+  void begin() override {}
+  int secondsLeft() override { return 90; }
+  int amount() override { return 2000; }
+  uint16_t qrSerial() override { return serial; }
+  bool qr(qr::Code &out) override { return serial && qr::encode("hello", 5, out); }
+  void cancel() override {}
+  void claim() override {}
+  Claim claimState() override { return Claim::None; }
+  const char *failure() override { return ""; }
+};
+
+void test_the_payment_qr_is_handed_out_as_rows() {
+  TEST_CONTAINS("{\"id\":0,\"rows\":[]}", get("/qr").response);  // nothing to pay yet
+  WebPayer payer;
+  simulation().attach(&payer);
+  TEST_CONTAINS("{\"id\":0,\"rows\":[]}", get("/qr").response);  // a server, but no order yet
+  payer.serial = 9;
+  const fake::Exchange x = get("/qr");
+  TEST_ASSERT_EQUAL_STRING("application/json", x.type.c_str());
+  TEST_CONTAINS("{\"id\":9,\"rows\":[\"1111111", x.response);  // the top left finder pattern
+  qr::Code code;
+  TEST_ASSERT_TRUE(qr::encode("hello", 5, code));
+  size_t commas = 0, at = 0;
+  while ((at = x.response.find("\",\"", at)) != std::string::npos) commas++, at++;
+  TEST_ASSERT_EQUAL((size_t)code.size() - 1, commas);
+  TEST_CONTAINS("]}", x.response);
+  simulation().attach(nullptr);
+  TEST_CONTAINS("\"qrid\":0", get("/tx").response);
 }
 
 void test_a_display_file_reaches_the_display() {
@@ -340,6 +373,7 @@ int main() {
   RUN_TEST(test_the_worst_log_line_still_fits_in_one_piece);
   RUN_TEST(test_a_change_needs_the_password_and_the_console_header);
   RUN_TEST(test_the_simulated_transaction_is_shown_and_driven);
+  RUN_TEST(test_the_payment_qr_is_handed_out_as_rows);
   RUN_TEST(test_a_display_file_reaches_the_display);
   RUN_TEST(test_the_upload_speed_has_a_default);
   RUN_TEST(test_a_display_that_cannot_take_the_file);

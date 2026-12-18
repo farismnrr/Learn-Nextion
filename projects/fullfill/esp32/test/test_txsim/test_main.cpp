@@ -268,6 +268,179 @@ void test_it_works_without_a_log() {
   TEST_ASSERT_TRUE(m.command("start", 0));
 }
 
+
+// A payment server that does what the test says.
+struct FakePayer : txsim::Payer {
+  Phase phase_ = Phase::Connecting;
+  Claim claim_ = Claim::None;
+  int left = 300, price = 0, begun = 0, cancelled = 0, claims = 0;
+  uint16_t serial = 0;
+  const char *why = "Server menolak";
+  void begin() override { begun++; }
+  Phase phase() override { return phase_; }
+  int secondsLeft() override { return left; }
+  int amount() override { return price; }
+  uint16_t qrSerial() override { return serial; }
+  bool qr(qr::Code &out) override { return serial != 0 && qr::encode("PAY", 3, out); }
+  void cancel() override { cancelled++; }
+  void claim() override { claims++; }
+  Claim claimState() override { return claim_; }
+  const char *failure() override { return why; }
+};
+
+// Starts a transaction with real payments and walks it to the moment the customer may pour.
+static void payAndGetReady(Machine &m, FakePayer &payer) {
+  m.attach(&payer);
+  TEST_ASSERT_TRUE(say(m, "start"));
+  payer.phase_ = txsim::Payer::Phase::Waiting;
+  payer.serial = 1;
+  run(m, 200);
+  payer.phase_ = txsim::Payer::Phase::Paid;
+  run(m, 200);
+  TEST_ASSERT_EQUAL(State::Paid, m.state());
+  run(m, 2000 + 3000 + 2500);  // Paid, Place, WeighInitial
+  TEST_ASSERT_EQUAL(State::ReadyFill, m.state());
+}
+
+void test_a_real_payment_waits_for_the_customer_instead_of_paying_itself() {
+  Machine m = make();
+  FakePayer payer;
+  m.attach(&payer);
+  TEST_ASSERT_TRUE(say(m, "start"));
+  TEST_ASSERT_EQUAL(1, payer.begun);
+  contains(m.json(), "\"sim\":false");
+  run(m, 20000);  // the simulation would have been paid after 6 s
+  TEST_ASSERT_EQUAL(State::Payment, m.state());
+}
+
+void test_the_screen_says_it_is_preparing_until_the_qr_exists() {
+  Machine m = make();
+  FakePayer payer;
+  m.attach(&payer);
+  say(m, "start");
+  txsim::Snapshot s = m.snapshot();
+  TEST_ASSERT_EQUAL_STRING("Menyiapkan pembayaran", s.head);
+  TEST_ASSERT_EQUAL_UINT16(0, s.qrSerial);
+  payer.phase_ = txsim::Payer::Phase::Waiting;
+  payer.serial = 7;
+  payer.left = 123;
+  payer.price = 2500;
+  s = m.snapshot();
+  TEST_ASSERT_EQUAL_STRING("Pindai QR untuk membayar", s.head);
+  TEST_ASSERT_EQUAL_STRING("Rp 2.500", s.body);  // the server's price, not the built-in one
+  TEST_ASSERT_EQUAL_UINT16(7, s.qrSerial);
+  TEST_ASSERT_EQUAL(123, s.qrLeft);
+  contains(m.json(), "\"qrid\":7,\"qrleft\":123");
+  qr::Code code;
+  TEST_ASSERT_TRUE(m.qr(code));
+  TEST_ASSERT_EQUAL(21, code.size());
+}
+
+void test_there_is_no_qr_to_draw_without_a_payer_or_before_one_exists() {
+  qr::Code code;
+  Machine plain = make();
+  TEST_ASSERT_FALSE(plain.qr(code));
+  Machine m = make();
+  FakePayer payer;
+  m.attach(&payer);
+  TEST_ASSERT_FALSE(m.qr(code));
+}
+
+void test_paying_moves_on_and_pouring_needs_the_payment_to_be_used_up() {
+  Machine m = make();
+  FakePayer payer;
+  payAndGetReady(m, payer);
+  run(m, 10000);  // the touch step is over but the server has not answered
+  TEST_ASSERT_EQUAL(State::ReadyFill, m.state());
+  TEST_ASSERT_EQUAL(1, payer.claims);  // asked once, not on every tick
+  payer.claim_ = txsim::Payer::Claim::Granted;
+  run(m, 200);
+  TEST_ASSERT_EQUAL(State::Dispensing, m.state());
+  TEST_ASSERT_EQUAL(1, payer.claims);
+}
+
+void test_a_payment_the_server_refuses_to_use_never_pours() {
+  Machine m = make();
+  FakePayer payer;
+  payAndGetReady(m, payer);
+  payer.claim_ = txsim::Payer::Claim::Refused;
+  run(m, 3200);
+  TEST_ASSERT_EQUAL(State::DeviceError, m.state());
+  contains(m.snapshot().body, "tidak dapat dipakai");
+  TEST_ASSERT_EQUAL(1, payer.cancelled);
+  TEST_ASSERT_EQUAL(2, levels.back());
+}
+
+void test_a_silent_server_at_the_claim_is_a_fault_not_a_hang() {
+  Machine m = make();
+  FakePayer payer;
+  payAndGetReady(m, payer);
+  run(m, 3000 + 15000 + 200);
+  TEST_ASSERT_EQUAL(State::DeviceError, m.state());
+  contains(m.snapshot().body, "tidak menjawab");
+}
+
+void test_an_expired_qr_ends_the_payment_and_a_failure_is_shown() {
+  Machine m = make();
+  FakePayer payer;
+  m.attach(&payer);
+  say(m, "start");
+  payer.phase_ = txsim::Payer::Phase::Expired;
+  run(m, 200);
+  TEST_ASSERT_EQUAL(State::Expired, m.state());
+  TEST_ASSERT_TRUE(say(m, "end"));
+  run(m, 2600);  // Reset, then back to the start
+  TEST_ASSERT_TRUE(say(m, "start"));
+  payer.phase_ = txsim::Payer::Phase::Failed;
+  run(m, 200);
+  TEST_ASSERT_EQUAL(State::DeviceError, m.state());
+  TEST_ASSERT_EQUAL_STRING("Server menolak", m.snapshot().body);
+  TEST_ASSERT_EQUAL(1, payer.cancelled);
+}
+
+void test_a_server_that_never_connects_is_given_up_on() {
+  Machine m = make();
+  FakePayer payer;
+  m.attach(&payer);
+  say(m, "start");
+  run(m, 24000);
+  TEST_ASSERT_EQUAL(State::Payment, m.state());
+  run(m, 2000);
+  TEST_ASSERT_EQUAL(State::DeviceError, m.state());
+  contains(m.snapshot().body, "tidak menjawab");
+  TEST_ASSERT_TRUE(say(m, "end"));
+  TEST_ASSERT_EQUAL(State::Reset, m.state());
+  run(m, 2600);
+  TEST_ASSERT_TRUE(say(m, "start"));  // the reason of the last time is gone
+  TEST_ASSERT_EQUAL_STRING("Menyiapkan pembayaran", m.snapshot().head);
+}
+
+void test_cancelling_expiring_or_faulting_tells_the_server() {
+  for (const char *name : {"cancel", "expire", "fault"}) {
+    Machine m = make();
+    FakePayer payer;
+    m.attach(&payer);
+    say(m, "start");
+    payer.phase_ = txsim::Payer::Phase::Waiting;
+    if (!strcmp(name, "fault")) {  // a fault is only possible once the payment is in
+      payer.phase_ = txsim::Payer::Phase::Paid;
+      run(m, 200);
+    }
+    TEST_ASSERT_TRUE(say(m, name));
+    TEST_ASSERT_EQUAL_MESSAGE(1, payer.cancelled, name);
+  }
+}
+
+void test_a_waiting_qr_changes_nothing_by_itself() {
+  Machine m = make();
+  FakePayer payer;
+  m.attach(&payer);
+  say(m, "start");
+  payer.phase_ = txsim::Payer::Phase::Idle;
+  run(m, 5000);
+  TEST_ASSERT_EQUAL(State::Payment, m.state());
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_it_starts_idle_with_the_default_choice);
@@ -285,5 +458,15 @@ int main() {
   RUN_TEST(test_the_json_always_fits_and_is_closed);
   RUN_TEST(test_a_stalled_loop_does_not_pour_everything_at_once);
   RUN_TEST(test_it_works_without_a_log);
+  RUN_TEST(test_a_real_payment_waits_for_the_customer_instead_of_paying_itself);
+  RUN_TEST(test_the_screen_says_it_is_preparing_until_the_qr_exists);
+  RUN_TEST(test_there_is_no_qr_to_draw_without_a_payer_or_before_one_exists);
+  RUN_TEST(test_paying_moves_on_and_pouring_needs_the_payment_to_be_used_up);
+  RUN_TEST(test_a_payment_the_server_refuses_to_use_never_pours);
+  RUN_TEST(test_a_silent_server_at_the_claim_is_a_fault_not_a_hang);
+  RUN_TEST(test_an_expired_qr_ends_the_payment_and_a_failure_is_shown);
+  RUN_TEST(test_a_server_that_never_connects_is_given_up_on);
+  RUN_TEST(test_cancelling_expiring_or_faulting_tells_the_server);
+  RUN_TEST(test_a_waiting_qr_changes_nothing_by_itself);
   return UNITY_END();
 }

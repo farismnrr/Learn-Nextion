@@ -161,6 +161,38 @@ esp_err_t handleTx(httpd_req_t *req) {
   return reply(req, "200 OK", "application/json", json);
 }
 
+// The payment QR as rows of 0 and 1 (1 is a dark module), a row at a time, for the console's small screen.
+// `id` says which order it is, `{"id":0,"rows":[]}` when there is none.
+esp_err_t handleQr(httpd_req_t *req) {
+  if (!authed(req)) return ESP_OK;
+  static qr::Code code;  // the server has one task: one request at a time
+  uint32_t id = 0;
+  {
+    std::lock_guard<std::mutex> lock(deviceLock);
+    if (transaction->qr(code)) id = transaction->snapshot().qrSerial;
+  }
+  httpd_resp_set_status(req, "200 OK");
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
+  Out<48> head;
+  head.raw("{\"id\":");
+  head.number(id);
+  head.raw(",\"rows\":[");
+  if (httpd_resp_send_chunk(req, head.c_str(), head.size()) != ESP_OK) return ESP_FAIL;
+  const int n = id ? code.size() : 0;
+  for (int y = 0; y < n; y++) {
+    char row[qr::MAX_SIZE + 4];
+    size_t length = 0;
+    if (y) row[length++] = ',';
+    row[length++] = '"';
+    for (int x = 0; x < n; x++) row[length++] = code.dark(x, y) ? '1' : '0';
+    row[length++] = '"';
+    if (httpd_resp_send_chunk(req, row, length) != ESP_OK) return ESP_FAIL;
+  }
+  httpd_resp_send_chunk(req, "]}", 2);
+  return httpd_resp_send_chunk(req, nullptr, 0);
+}
+
 // A button press: ?cmd=start or ?channel=normal. Answers with the new state.
 esp_err_t handleTxChange(httpd_req_t *req) {
   if (!mayChange(req)) return ESP_OK;
@@ -366,6 +398,7 @@ bool startWeb(Nextion &display, View &screens, txsim::Machine &simulation) {
   route(server, "/status", HTTP_GET, handleStatus);
   route(server, "/logs", HTTP_GET, handleLogs);
   route(server, "/tx", HTTP_GET, handleTx);
+  route(server, "/qr", HTTP_GET, handleQr);
   route(server, "/tx", HTTP_POST, handleTxChange);
   route(server, "/tft", HTTP_POST, handleTft);
   route(server, "/firmware", HTTP_POST, handleFirmware);

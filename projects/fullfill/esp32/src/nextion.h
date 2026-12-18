@@ -18,6 +18,10 @@ public:
   // Picture ID for the theme the display is in: the light twins sit LIGHT_PICTURES IDs up.
   static constexpr int LIGHT_PICTURES = 46;  // build_hmi.py: the number of dark pictures
   int art(int darkId) const { return light_ ? darkId + LIGHT_PICTURES : darkId; }
+  bool light() const { return light_; }
+  // Many commands in a row (a QR code is some hundreds of rectangles): runs the line at 115200 baud
+  // for the time being, not saved by the display, so a reset in between leaves it at 9600 as ever.
+  void bulk(bool on);
 
   // TFT upload, fed with the file in order, in pieces of any size.
   bool startUpload(size_t size, uint32_t uploadBaud);
@@ -45,4 +49,5 @@ private:
   size_t total_ = 0, position_ = 0, fill_ = 0, skipUntil_ = 0;
   bool uploading_ = false;
   bool light_ = false;
+  bool bulk_ = false;
 };

@@ -1,0 +1,86 @@
+// The dispenser's side of a real payment: asks the payment server for a QR, follows the order
+// until it is paid or over, and uses the payment up (claims it) right before the water runs.
+// Plain C++ over a small Http interface, so it is tested on the computer with a made-up server
+// (pio test -e native); the firmware plugs the real HTTPS client into it.
+//
+// Two threads meet here: the main loop calls the txsim::Payer methods (they never wait for the
+// network), and a task of its own calls step() over and over, which is where the requests happen.
+#pragma once
+#include <stdint.h>
+
+#include <mutex>
+#include <string>
+
+#include "qrcode.h"
+#include "txsim.h"
+
+namespace pay {
+
+struct Reply {
+  int status = -1;  // HTTP status; below 0 when there was no answer at all
+  std::string body;
+};
+
+class Http {
+public:
+  virtual ~Http() = default;
+  // `path` is the part after the host, such as "/v1/orders"; the body is JSON or null.
+  virtual Reply send(const char *method, const char *path, const char *body) = 0;
+};
+
+// The small JSON the server answers with: the value of a top-level key as text (strings are
+// unescaped; numbers and booleans as written). False when it is missing or odd.
+bool jsonField(const std::string &json, const char *key, std::string &out);
+
+class Client : public txsim::Payer {
+public:
+  using Log = void (*)(int level, const char *message);  // 0 info, 1 warn, 2 error
+  using Clock = uint32_t (*)();                           // milliseconds since boot
+  Client(Http &http, Clock clock, Log log) : http_(http), clock_(clock), log_(log) {}
+
+  // txsim::Payer: called by the main loop, never wait.
+  void begin() override;
+  Phase phase() override;
+  int secondsLeft() override;
+  int amount() override;
+  uint16_t qrSerial() override;
+  bool qr(qr::Code &out) override;
+  void cancel() override;
+  void claim() override;
+  Claim claimState() override;
+  const char *failure() override;
+
+  // The network task: does at most one request and says whether it did one.
+  bool step();
+
+private:
+  enum class Job : uint8_t { None, Create, Poll, Claim, Cancel, Orphan };
+
+  Job pick(uint32_t now, std::string &id, uint32_t &generation);
+  void create(uint32_t generation, uint32_t now);
+  void poll(const std::string &id, uint32_t generation, uint32_t now);
+  void claimOrder(const std::string &id, uint32_t generation, uint32_t now);
+  void cancelOrder(const std::string &id, const char *why);
+  void giveUp(uint32_t generation, const char *why);
+  void note(int level, const std::string &message) const;
+
+  Http &http_;
+  Clock clock_;
+  Log log_;
+
+  std::mutex lock_;       // guards everything below
+  Phase phase_ = Phase::Idle;
+  Claim claim_ = Claim::None;
+  uint32_t generation_ = 0;  // changes when an order is started or dropped: an answer for an old one is ignored
+  bool wantCreate_ = false, wantCancel_ = false, wantClaim_ = false, claiming_ = false;
+  int attempts_ = 0, misses_ = 0, cancelTries_ = 0;
+  uint32_t nextAt_ = 0, expiresAt_ = 0, cancelAt_ = 0;
+  std::string id_, orphan_;
+  int amount_ = 0;
+  uint16_t serial_ = 0, serialCounter_ = 0;  // the counter goes on across orders, so every QR differs from the one before
+  qr::Code code_;
+  qr::Code scratch_;      // only the network task touches this one
+  char failure_[40] = "";
+};
+
+}  // namespace pay

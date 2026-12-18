@@ -1,5 +1,8 @@
 #include <unity.h>
 
+#include <algorithm>
+#include <vector>
+
 #include "FakeDisplay.h"
 #include "WiFi.h"
 #include "logs.h"
@@ -24,7 +27,7 @@ static time_t at(int year, int month, int day, int hour, int minute) {
   t.tm_min = minute;
   return timegm(&t);
 }
-static void sync() { view->sync(machine->snapshot()); }
+static void sync() { view->sync(machine->snapshot(), machine); }
 // The machine and the display move together, as in the main loop.
 static void run(uint32_t ms) {
   for (uint32_t end = fake::clock_ms + ms; fake::clock_ms < end;) {
@@ -252,6 +255,204 @@ void test_a_long_heading_never_overruns_its_buffer() {
   TEST_CONTAINS("\\r", sent());
 }
 
+
+// ── the real QR on the payment page ──────────────────────────────────────────
+
+struct QrPayer : txsim::Payer {
+  Phase phase_ = Phase::Waiting;
+  uint16_t serial = 0;
+  std::string text = "https://example.test/pay/ff-1";
+  void begin() override {}
+  Phase phase() override { return phase_; }
+  int secondsLeft() override { return 200; }
+  int amount() override { return 2000; }
+  uint16_t qrSerial() override { return serial; }
+  bool qr(qr::Code &out) override { return serial && qr::encode(text.c_str(), text.size(), out); }
+  void cancel() override {}
+  void claim() override {}
+  Claim claimState() override { return Claim::None; }
+  const char *failure() override { return ""; }
+};
+
+// The commands the display got, one per element.
+static std::vector<std::string> commands() {
+  std::vector<std::string> out;
+  std::string line;
+  const std::string &raw = sent();
+  for (size_t i = 0; i < raw.size(); i++) {
+    if (raw.compare(i, 3, "\xff\xff\xff") == 0) {
+      out.push_back(line);
+      line.clear();
+      i += 2;
+    } else {
+      line += raw[i];
+    }
+  }
+  return out;
+}
+
+// Draws what the display was told to fill (after the baud switch) on a bitmap of the art box.
+struct Drawing {
+  int tile = 0, fills = 0, colors = 0;
+  int ink = -1;
+  std::vector<std::vector<int>> dots = std::vector<std::vector<int>>(480, std::vector<int>(800, -1));
+};
+static Drawing paint() {
+  Drawing d;
+  bool bulk = false;
+  for (const std::string &c : commands()) {
+    if (c == "bauds=115200") bulk = true;
+    if (c == "bauds=9600") bulk = false;
+    int x, y, w, h, color;
+    if (!bulk || sscanf(c.c_str(), "fill %d,%d,%d,%d,%d", &x, &y, &w, &h, &color) != 5) continue;
+    if (color == 65535 && !d.fills) d.tile = w;
+    else d.ink = color;
+    d.fills++;
+    for (int j = y; j < y + h; j++)
+      for (int i = x; i < x + w; i++) d.dots[j][i] = color;
+  }
+  return d;
+}
+
+static FakeDisplay *fakeDisplay() {
+  static FakeDisplay *display = nullptr;
+  if (!display) {
+    display = new FakeDisplay();
+    display->attach();
+  }
+  return display;
+}
+
+static void startRealPayment(QrPayer &payer) {
+  fakeDisplay();
+  TEST_ASSERT_TRUE(display().detect());
+  machine->attach(&payer);
+  say("start");
+  sync();
+}
+
+void test_a_real_payment_shows_a_blank_tile_until_the_code_exists() {
+  QrPayer payer;
+  startRealPayment(payer);
+  TEST_CONTAINS("page 5", sent());
+  TEST_CONTAINS("Menyiapkan", sent());  // wrapped at the heading width
+  TEST_CONTAINS("fill 4", sent());  // the blank tile
+  TEST_ASSERT_TRUE(sent().find("bauds=115200") == std::string::npos);
+}
+
+void test_the_real_code_is_drawn_module_for_module_once() {
+  QrPayer payer;
+  startRealPayment(payer);
+  payer.serial = 1;
+  sent().clear();
+  sync();
+  TEST_CONTAINS("bauds=115200", sent());
+  TEST_CONTAINS("Pindai QR", sent());
+  TEST_CONTAINS("Rp 2.000", sent());
+  TEST_ASSERT_EQUAL_STRING("bauds=9600", commands().back().c_str());
+  TEST_ASSERT_EQUAL_UINT32(9600, fake::uart->baud);
+
+  qr::Code code;
+  TEST_ASSERT_TRUE(qr::encode(payer.text.c_str(), payer.text.size(), code));
+  const Drawing d = paint();
+  const int n = code.size();
+  const int px = std::max(3, 260 / (n + 6));
+  const int x0 = 476 + (284 - n * px) / 2, y0 = 84 + (304 - n * px) / 2;
+  TEST_ASSERT_TRUE(d.tile >= 240);
+  TEST_ASSERT_EQUAL_INT(0x0841, d.ink);
+  for (int y = 0; y < n; y++)
+    for (int x = 0; x < n; x++) {
+      const int dot = d.dots[y0 + y * px + px / 2][x0 + x * px + px / 2];
+      TEST_ASSERT_EQUAL_INT(code.dark(x, y) ? 0x0841 : 65535, dot);
+    }
+  // and the quiet zone around it is white
+  TEST_ASSERT_EQUAL_INT(65535, d.dots[y0 - px][x0 - px]);
+  TEST_ASSERT_EQUAL_INT(65535, d.dots[y0 + n * px + px][x0 + n * px + px]);
+  TEST_ASSERT_TRUE(d.fills < n * n / 3);  // merged rectangles, not one command per module
+
+  sent().clear();
+  sync();
+  sync();
+  TEST_ASSERT_EQUAL_INT(0, (int)sent().size());  // the same order is not drawn again
+}
+
+void test_a_new_order_is_drawn_and_a_theme_change_draws_it_again() {
+  QrPayer payer;
+  startRealPayment(payer);
+  payer.serial = 1;
+  sync();
+  payer.serial = 2;
+  payer.text = "a second order";
+  sent().clear();
+  sync();
+  TEST_CONTAINS("bauds=115200", sent());
+  view->redraw();  // the display came back, or the theme changed
+  sent().clear();
+  sync();
+  TEST_CONTAINS("page 5", sent());
+  sent().clear();
+  sync();  // the page is blank again: the code comes back
+  TEST_CONTAINS("bauds=115200", sent());
+}
+
+void test_the_light_theme_uses_its_own_ink() {
+  fakeDisplay()->light = 1;
+  QrPayer payer;
+  startRealPayment(payer);
+  payer.serial = 1;
+  sent().clear();
+  sync();
+  TEST_ASSERT_EQUAL_INT(0x1147, paint().ink);
+  fakeDisplay()->light = 0;
+}
+
+void test_a_big_code_is_drawn_smaller_but_inside_its_tile() {
+  QrPayer payer;
+  payer.text = std::string(400, 'x');
+  startRealPayment(payer);
+  payer.serial = 1;
+  sent().clear();
+  sync();
+  qr::Code code;
+  TEST_ASSERT_TRUE(qr::encode(payer.text.c_str(), payer.text.size(), code));
+  const Drawing d = paint();
+  const int n = code.size();
+  TEST_ASSERT_TRUE(n >= 61);
+  const int px = std::max(3, 260 / (n + 6));
+  const int x0 = 476 + (284 - n * px) / 2, y0 = 84 + (304 - n * px) / 2;
+  for (int y = 0; y < n; y += 3)
+    for (int x = 0; x < n; x += 2)
+      TEST_ASSERT_EQUAL_INT(code.dark(x, y) ? 0x0841 : 65535, d.dots[y0 + y * px + px / 2][x0 + x * px + px / 2]);
+}
+
+void test_without_a_machine_to_ask_the_code_is_not_drawn() {
+  QrPayer payer;
+  startRealPayment(payer);
+  payer.serial = 1;
+  sent().clear();
+  view->sync(machine->snapshot());
+  TEST_ASSERT_EQUAL_INT(0, (int)sent().size());
+}
+
+void test_a_code_that_cannot_be_had_is_not_drawn() {
+  QrPayer payer;
+  startRealPayment(payer);
+  payer.serial = 1;
+  payer.text = "";
+  sent().clear();
+  sync();
+  TEST_ASSERT_EQUAL_INT(0, (int)sent().size());
+}
+
+void test_a_simulated_payment_keeps_the_sample_picture() {
+  say("start");
+  sync();
+  sent().clear();
+  run(2000);
+  TEST_ASSERT_TRUE(sent().find("fill") == std::string::npos);
+  TEST_ASSERT_TRUE(sent().find("bauds") == std::string::npos);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_while_starting_the_ready_screen_says_what_it_waits_for);
@@ -273,5 +474,13 @@ int main() {
   RUN_TEST(test_without_a_clock_the_corner_is_empty);
   RUN_TEST(test_a_screen_is_drawn_again_when_asked);
   RUN_TEST(test_a_long_heading_never_overruns_its_buffer);
+  RUN_TEST(test_a_real_payment_shows_a_blank_tile_until_the_code_exists);
+  RUN_TEST(test_the_real_code_is_drawn_module_for_module_once);
+  RUN_TEST(test_a_new_order_is_drawn_and_a_theme_change_draws_it_again);
+  RUN_TEST(test_the_light_theme_uses_its_own_ink);
+  RUN_TEST(test_a_big_code_is_drawn_smaller_but_inside_its_tile);
+  RUN_TEST(test_without_a_machine_to_ask_the_code_is_not_drawn);
+  RUN_TEST(test_a_code_that_cannot_be_had_is_not_drawn);
+  RUN_TEST(test_a_simulated_payment_keeps_the_sample_picture);
   return UNITY_END();
 }

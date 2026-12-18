@@ -1,0 +1,295 @@
+#include "payclient.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+namespace pay {
+
+namespace {
+
+constexpr uint32_t POLL_MS = 2000;
+constexpr uint32_t RETRY_MS = 1500;
+constexpr int CREATE_TRIES = 4;
+constexpr uint32_t GRACE_MS = 10000;  // past the QR's time the server may still report a payment made in its last second
+constexpr int MISSES_BEFORE_WARNING = 3;
+
+bool isEnd(uint32_t now, uint32_t at) { return static_cast<int32_t>(now - at) >= 0; }
+
+}  // namespace
+
+bool jsonField(const std::string &json, const char *key, std::string &out) {
+  const std::string needle = std::string("\"") + key + "\":";
+  size_t at = json.find(needle);
+  if (at == std::string::npos) return false;
+  at += needle.size();
+  out.clear();
+  if (at < json.size() && json[at] == '"') {
+    for (++at; at < json.size(); ++at) {
+      const char c = json[at];
+      if (c == '"') return true;
+      if (c != '\\') {
+        out += c;
+        continue;
+      }
+      if (++at >= json.size()) return false;
+      switch (json[at]) {
+        case '"': case '\\': case '/': out += json[at]; break;
+        case 'n': out += '\n'; break;
+        case 't': out += '\t'; break;
+        default: return false;  // \u escapes and the rest do not occur in what the server sends
+      }
+    }
+    return false;  // no closing quote
+  }
+  while (at < json.size() && json[at] != ',' && json[at] != '}') out += json[at++];
+  return !out.empty();
+}
+
+void Client::note(int level, const std::string &message) const {
+  if (log_) log_(level, message.c_str());
+}
+
+// ── what the main loop asks ──────────────────────────────────────────────────
+
+void Client::begin() {
+  std::lock_guard<std::mutex> g(lock_);
+  generation_++;
+  phase_ = Phase::Connecting;
+  claim_ = Claim::None;
+  wantCreate_ = true;
+  wantCancel_ = wantClaim_ = claiming_ = false;
+  attempts_ = misses_ = 0;
+  nextAt_ = 0;
+  id_.clear();
+  amount_ = 0;
+  serial_ = 0;
+  code_.clear();
+  *failure_ = 0;
+}
+
+txsim::Payer::Phase Client::phase() {
+  std::lock_guard<std::mutex> g(lock_);
+  return phase_;
+}
+
+int Client::secondsLeft() {
+  std::lock_guard<std::mutex> g(lock_);
+  if (phase_ != Phase::Waiting) return 0;
+  const int32_t left = static_cast<int32_t>(expiresAt_ - clock_());
+  return left > 0 ? left / 1000 : 0;
+}
+
+int Client::amount() {
+  std::lock_guard<std::mutex> g(lock_);
+  return amount_;
+}
+
+uint16_t Client::qrSerial() {
+  std::lock_guard<std::mutex> g(lock_);
+  return serial_;
+}
+
+bool Client::qr(qr::Code &out) {
+  std::lock_guard<std::mutex> g(lock_);
+  if (serial_ == 0 || code_.size() == 0) return false;
+  out = code_;
+  return true;
+}
+
+// The customer gave up, or the transaction ended some other way. A paid order is never cancelled
+// (the server would refuse): unless its payment was used up, it is left on the server for a refund.
+void Client::cancel() {
+  std::lock_guard<std::mutex> g(lock_);
+  generation_++;
+  wantCreate_ = wantClaim_ = claiming_ = false;
+  if (phase_ == Phase::Paid) {
+    if (claim_ != Claim::Granted) note(1, "Dibatalkan setelah dibayar, perlu refund: order " + id_);
+  } else if (!id_.empty() && (phase_ == Phase::Waiting || phase_ == Phase::Connecting)) {
+    orphan_ = id_;
+    wantCancel_ = true;
+    cancelTries_ = 0;
+    cancelAt_ = 0;
+  }
+  phase_ = Phase::Idle;
+  id_.clear();
+  serial_ = 0;
+  code_.clear();
+}
+
+void Client::claim() {
+  std::lock_guard<std::mutex> g(lock_);
+  if (claiming_) return;
+  claiming_ = wantClaim_ = true;
+  claim_ = Claim::Pending;
+  nextAt_ = 0;
+}
+
+txsim::Payer::Claim Client::claimState() {
+  std::lock_guard<std::mutex> g(lock_);
+  return claim_;
+}
+
+const char *Client::failure() {
+  std::lock_guard<std::mutex> g(lock_);
+  return failure_;
+}
+
+// ── the network task ─────────────────────────────────────────────────────────
+
+Client::Job Client::pick(uint32_t now, std::string &id, uint32_t &generation) {
+  std::lock_guard<std::mutex> g(lock_);
+  generation = generation_;
+  if (wantCancel_ && isEnd(now, cancelAt_)) {
+    id = orphan_;
+    return Job::Orphan;
+  }
+  if (wantClaim_ && isEnd(now, nextAt_)) {
+    id = id_;
+    return Job::Claim;
+  }
+  if (wantCreate_ && isEnd(now, nextAt_)) return Job::Create;
+  if (phase_ == Phase::Waiting && isEnd(now, nextAt_)) {
+    id = id_;
+    return Job::Poll;
+  }
+  return Job::None;
+}
+
+bool Client::step() {
+  const uint32_t now = clock_();
+  std::string id;
+  uint32_t generation = 0;
+  switch (pick(now, id, generation)) {
+    case Job::Create: create(generation, now); return true;
+    case Job::Poll: poll(id, generation, now); return true;
+    case Job::Claim: claimOrder(id, generation, now); return true;
+    case Job::Orphan: cancelOrder(id, "dibuang"); return true;
+    default: return false;
+  }
+}
+
+void Client::giveUp(uint32_t generation, const char *why) {
+  std::lock_guard<std::mutex> g(lock_);
+  if (generation != generation_) return;
+  phase_ = Phase::Failed;
+  wantCreate_ = false;
+  snprintf(failure_, sizeof(failure_), "%s", why);
+}
+
+void Client::create(uint32_t generation, uint32_t now) {
+  const Reply r = http_.send("POST", "/v1/orders", nullptr);
+  std::string id, state, qrText, amount, left;
+  const bool good = r.status == 201 && jsonField(r.body, "id", id) && jsonField(r.body, "status", state) &&
+                    jsonField(r.body, "qr_string", qrText) && jsonField(r.body, "amount", amount) &&
+                    jsonField(r.body, "expires_in", left) && state == "pending";
+  if (!good) {
+    if (r.status == 401) return giveUp(generation, "Kunci perangkat ditolak server");
+    if (r.status == 403) return giveUp(generation, "Server menolak sambungan ini");
+    std::lock_guard<std::mutex> g(lock_);
+    if (generation != generation_) return;
+    if (r.status >= 400 && r.status < 500 && r.status != 429) {  // the server understood us and said no
+      phase_ = Phase::Failed;
+      wantCreate_ = false;
+      snprintf(failure_, sizeof(failure_), "Server pembayaran bermasalah (%d)", r.status);
+      return;
+    }
+    if (++attempts_ >= CREATE_TRIES) {
+      phase_ = Phase::Failed;
+      wantCreate_ = false;
+      snprintf(failure_, sizeof(failure_), "Server pembayaran tidak terhubung");
+      return;
+    }
+    nextAt_ = now + RETRY_MS;
+    return;
+  }
+
+  if (!qr::encode(qrText.c_str(), qrText.size(), scratch_)) {
+    note(2, "QR dari server tidak dapat digambar: " + std::to_string(qrText.size()) + " karakter");
+    cancelOrder(id, "QR tidak dapat digambar");
+    return giveUp(generation, "QR pembayaran tidak valid");
+  }
+  bool stale;
+  {
+    std::lock_guard<std::mutex> g(lock_);
+    stale = generation != generation_;  // the transaction was dropped while we were asking
+    if (!stale) {
+      id_ = id;
+      amount_ = atoi(amount.c_str());
+      expiresAt_ = now + static_cast<uint32_t>(atoi(left.c_str())) * 1000;
+      code_ = scratch_;
+      if (++serialCounter_ == 0) ++serialCounter_;
+      serial_ = serialCounter_;
+      phase_ = Phase::Waiting;
+      wantCreate_ = false;
+      nextAt_ = now + POLL_MS;
+    }
+  }
+  if (stale) return void(cancelOrder(id, "ditinggalkan"));
+  note(0, "QR pembayaran siap: order " + id + ", Rp " + amount);
+}
+
+void Client::poll(const std::string &id, uint32_t generation, uint32_t now) {
+  const Reply r = http_.send("GET", ("/v1/orders/" + id).c_str(), nullptr);
+  std::string state, left;
+  std::lock_guard<std::mutex> g(lock_);
+  if (generation != generation_) return;
+  nextAt_ = now + POLL_MS;
+  if (r.status == 404 || r.status == 401) {
+    phase_ = Phase::Failed;
+    snprintf(failure_, sizeof(failure_), "Order pembayaran hilang di server");
+    return;
+  }
+  if (r.status != 200 || !jsonField(r.body, "status", state)) {
+    if (++misses_ == MISSES_BEFORE_WARNING) note(1, "Server pembayaran belum menjawab, terus mencoba");
+    if (isEnd(now, expiresAt_ + GRACE_MS)) {  // the server cannot be reached and the QR has run out anyway
+      phase_ = Phase::Expired;
+      note(1, "QR kedaluwarsa tanpa kabar dari server: order " + id_);
+    }
+    return;
+  }
+  misses_ = 0;
+  if (state == "paid") {
+    phase_ = Phase::Paid;
+    note(0, "Pembayaran diterima: order " + id_);
+  } else if (state == "expired" || state == "canceled") {
+    phase_ = Phase::Expired;
+  } else if (state == "failed" || state == "refunded") {
+    phase_ = Phase::Failed;
+    snprintf(failure_, sizeof(failure_), "Pembayaran ditolak");
+  } else if (jsonField(r.body, "expires_in", left)) {
+    expiresAt_ = now + static_cast<uint32_t>(atoi(left.c_str())) * 1000;  // follow the server's clock
+  }
+}
+
+void Client::claimOrder(const std::string &id, uint32_t generation, uint32_t now) {
+  const Reply r = http_.send("POST", ("/v1/orders/" + id + "/claim").c_str(), nullptr);
+  std::lock_guard<std::mutex> g(lock_);
+  if (generation != generation_) return;
+  if (r.status == 200) {
+    claim_ = Claim::Granted;
+    wantClaim_ = false;
+    note(0, "Pembayaran dipakai: order " + id);
+  } else if (r.status >= 400 && r.status < 500 && r.status != 429) {  // not paid, or already used
+    claim_ = Claim::Refused;
+    wantClaim_ = false;
+    note(2, "Pembayaran tidak dapat dipakai (" + std::to_string(r.status) + "): order " + id);
+  } else {
+    nextAt_ = now + 1000;  // no answer: ask again; the machine gives up after its own time
+  }
+}
+
+void Client::cancelOrder(const std::string &id, const char *why) {
+  const Reply r = http_.send("POST", ("/v1/orders/" + id + "/cancel").c_str(), nullptr);
+  const bool answered = r.status >= 0 && r.status != 429 && r.status < 500;
+  std::lock_guard<std::mutex> g(lock_);
+  if (answered) {
+    if (orphan_ == id) wantCancel_ = false;
+    note(r.status == 200 ? 0 : 1, std::string("QR ") + why + ": order " + id + " (" + std::to_string(r.status) + ")");
+  } else if (orphan_ == id) {
+    cancelAt_ = clock_() + 2000;
+    if (++cancelTries_ >= 5) wantCancel_ = false;  // the QR runs out by itself in the end
+  }
+}
+
+}  // namespace pay

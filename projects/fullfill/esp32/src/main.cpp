@@ -10,6 +10,7 @@
 #include "logger.h"
 #include "nextion.h"
 #include "ota_health.h"
+#include "payment.h"
 #include "telemetry.h"
 #include "view.h"
 #include "web.h"
@@ -71,6 +72,7 @@ void setup() {
   logDisplay();
   view.sync(transaction.snapshot());
   startNetwork();
+  startPayment(transaction);
   const bool serving = startWeb(nextion, view, transaction);
   if (!serving) {
     logger::error("WEB", "Server HTTPS gagal jalan");
@@ -115,7 +117,7 @@ static void serveDisplay() {
   static uint32_t lastSync = 0;
   if (millis() - lastSync >= 50) {  // the screen needs no more than that
     lastSync = millis();
-    view.sync(transaction.snapshot());
+    view.sync(transaction.snapshot(), &transaction);
   }
 }
 
