@@ -21,6 +21,10 @@ static Demo &screens() {
   static Demo instance(display());
   return instance;
 }
+static txsim::Machine &simulation() {
+  static txsim::Machine instance(nullptr);
+  return instance;
+}
 static FakeDisplay panel;
 
 static const char *LOGIN = "Basic YWRtaW46dGVzdC1vbmx5LXBhc3M=";  // admin:test-only-pass
@@ -63,7 +67,7 @@ void setUp() {
 void tearDown() {}
 
 void test_nothing_is_served_without_the_password() {
-  const char *routes[] = {"/", "/status", "/logs"};
+  const char *routes[] = {"/", "/status", "/logs", "/tx"};
   for (const char *route : routes) {
     const fake::Exchange x = get(route, {});
     TEST_ASSERT_EQUAL_STRING("401 Unauthorized", x.status.c_str());
@@ -143,6 +147,7 @@ void test_lines_that_scrolled_away_are_counted() {
 
 void test_a_change_needs_the_password_and_the_console_header() {
   TEST_ASSERT_EQUAL_STRING("401 Unauthorized", post("/screen?name=quota", {}).status.c_str());
+  TEST_ASSERT_EQUAL_STRING("401 Unauthorized", post("/tx?cmd=start", {}).status.c_str());
   const uint32_t from = logger::end();
   const fake::Exchange x = post("/screen?name=quota", signedIn());
   TEST_ASSERT_EQUAL_STRING("403 Forbidden", x.status.c_str());
@@ -151,6 +156,8 @@ void test_a_change_needs_the_password_and_the_console_header() {
   fake::uart->tx.clear();
   TEST_ASSERT_EQUAL_STRING("403 Forbidden", post("/tft", signedIn()).status.c_str());
   TEST_ASSERT_EQUAL_STRING("403 Forbidden", post("/firmware", signedIn()).status.c_str());
+  TEST_ASSERT_EQUAL_STRING("403 Forbidden", post("/tx?cmd=start", signedIn()).status.c_str());
+  TEST_ASSERT_EQUAL(txsim::State::Home, simulation().state());
   TEST_ASSERT_EQUAL_STRING("", fake::uart->tx.c_str());
   TEST_ASSERT_EQUAL_UINT32(0, Update.expected);
 }
@@ -164,6 +171,30 @@ void test_the_screen_can_be_chosen() {
   // a value too long for the buffer counts as none
   TEST_ASSERT_EQUAL_STRING("400 Bad Request", post("/screen?name=" + std::string(60, 'a'), fromConsole()).status.c_str());
   TEST_ASSERT_EQUAL_STRING("400 Bad Request", post("/screen?name=" + std::string(200, 'a'), fromConsole()).status.c_str());
+}
+
+void test_the_simulated_transaction_is_shown_and_driven() {
+  fake::Exchange x = get("/tx");
+  TEST_ASSERT_EQUAL_STRING("application/json", x.type.c_str());
+  TEST_CONTAINS("\"sim\":true,\"state\":0,\"key\":\"home\"", x.response);
+
+  x = post("/tx?channel=dingin", fromConsole());
+  TEST_CONTAINS("\"channel\":\"dingin\"", x.response);
+  x = post("/tx?target=500", fromConsole());
+  TEST_CONTAINS("\"target\":500", x.response);
+  TEST_ASSERT_EQUAL_STRING("409 Conflict", post("/tx?target=400", fromConsole()).status.c_str());
+  TEST_ASSERT_EQUAL_STRING("409 Conflict", post("/tx?channel=suam", fromConsole()).status.c_str());
+  TEST_ASSERT_EQUAL_STRING("409 Conflict", post("/tx", fromConsole()).status.c_str());
+  TEST_ASSERT_EQUAL_STRING("409 Conflict", post("/tx?cmd=pause", fromConsole()).status.c_str());
+
+  x = post("/tx?cmd=start", fromConsole());
+  TEST_CONTAINS("\"key\":\"payment\"", x.response);
+  TEST_ASSERT_EQUAL_STRING("409 Conflict", post("/tx?channel=panas", fromConsole()).status.c_str());  // not while it runs
+  TEST_CONTAINS("\"key\":\"payment\"", get("/tx").response);
+  x = post("/tx?cmd=cancel", fromConsole());
+  TEST_CONTAINS("\"key\":\"reset\"", x.response);
+  simulation().tick(fake::clock_ms + 3000);  // and the board is ready again
+  TEST_ASSERT_EQUAL(txsim::State::Home, simulation().state());
 }
 
 void test_a_display_file_reaches_the_display() {
@@ -285,16 +316,16 @@ void test_the_server_is_https_with_the_full_chain() {
 void test_a_server_that_does_not_start_is_reported() {
   fake::httpStarts = false;
   const uint32_t from = logger::end();
-  TEST_ASSERT_TRUE(startWeb(display(), screens()));  // HTTPS is what counts
+  TEST_ASSERT_TRUE(startWeb(display(), screens(), simulation()));  // HTTPS is what counts
   TEST_CONTAINS("Redirect HTTP tidak jalan", logsSince(from));
   fake::httpsStarts = false;
-  TEST_ASSERT_FALSE(startWeb(display(), screens()));
+  TEST_ASSERT_FALSE(startWeb(display(), screens(), simulation()));
   fake::httpStarts = fake::httpsStarts = true;
 }
 
 int main() {
   beginTelemetry();  // the OTA partition's size
-  startWeb(display(), screens());
+  startWeb(display(), screens(), simulation());
   UNITY_BEGIN();
   RUN_TEST(test_nothing_is_served_without_the_password);
   RUN_TEST(test_the_first_login_keeps_a_new_firmware);
@@ -305,6 +336,7 @@ int main() {
   RUN_TEST(test_lines_that_scrolled_away_are_counted);
   RUN_TEST(test_a_change_needs_the_password_and_the_console_header);
   RUN_TEST(test_the_screen_can_be_chosen);
+  RUN_TEST(test_the_simulated_transaction_is_shown_and_driven);
   RUN_TEST(test_a_display_file_reaches_the_display);
   RUN_TEST(test_the_upload_speed_has_a_default);
   RUN_TEST(test_a_display_that_cannot_take_the_file);

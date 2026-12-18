@@ -17,6 +17,7 @@ namespace {
 
 Nextion *nextion = nullptr;
 Demo *demo = nullptr;
+txsim::Machine *transaction = nullptr;
 String uploadNote;  // why the last upload was cut off, for /status
 
 // An upload is given up after this long without a byte: a weak hotspot can stall for a while.
@@ -101,6 +102,25 @@ esp_err_t handleStatus(httpd_req_t *req) {
   s += ",\"lastUpload\":" + jsonText(uploadNote);
   s += ",\"device\":" + deviceJson() + "}";
   return reply(req, "200 OK", "application/json", s);
+}
+
+// The simulated transaction: its state now.
+esp_err_t handleTx(httpd_req_t *req) {
+  if (!authed(req)) return ESP_OK;
+  std::lock_guard<std::mutex> lock(deviceLock);
+  return reply(req, "200 OK", "application/json", transaction->json().c_str());
+}
+
+// A button press: ?cmd=start, ?channel=normal or ?target=500. Answers with the new state.
+esp_err_t handleTxChange(httpd_req_t *req) {
+  if (!mayChange(req)) return ESP_OK;
+  const String cmd = arg(req, "cmd"), channel = arg(req, "channel"), target = arg(req, "target");
+  std::lock_guard<std::mutex> lock(deviceLock);
+  const bool done = cmd.length()       ? transaction->command(cmd.c_str(), millis())
+                    : channel.length() ? transaction->setChannel(channel.c_str())
+                                       : transaction->setTarget(target.toInt());
+  if (!done) return text(req, "409 Conflict", "Tidak berlaku pada kondisi sekarang");
+  return reply(req, "200 OK", "application/json", transaction->json().c_str());
 }
 
 // Lines numbered `since` or later, a few at a time.
@@ -249,9 +269,10 @@ void startRedirect() {
 
 }  // namespace
 
-bool startWeb(Nextion &display, Demo &screens) {
+bool startWeb(Nextion &display, Demo &screens, txsim::Machine &simulation) {
   nextion = &display;
   demo = &screens;
+  transaction = &simulation;
 
   httpd_ssl_config_t config = HTTPD_SSL_CONFIG_DEFAULT();
   config.servercert = reinterpret_cast<const uint8_t *>(TLS_CHAIN_PEM);
@@ -270,6 +291,8 @@ bool startWeb(Nextion &display, Demo &screens) {
   route(server, "/", HTTP_GET, handlePage);
   route(server, "/status", HTTP_GET, handleStatus);
   route(server, "/logs", HTTP_GET, handleLogs);
+  route(server, "/tx", HTTP_GET, handleTx);
+  route(server, "/tx", HTTP_POST, handleTxChange);
   route(server, "/screen", HTTP_POST, handleScreen);
   route(server, "/tft", HTTP_POST, handleTft);
   route(server, "/firmware", HTTP_POST, handleFirmware);

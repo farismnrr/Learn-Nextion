@@ -71,6 +71,27 @@ void test_it_joins_the_network_it_was_given() {
   TEST_ASSERT_EQUAL_UINT32(1, count(logs(), "Koneksi Wi-Fi terputus"));
 }
 
+// The simulated transaction moves with the loop and says what it does, at each level.
+void test_the_simulated_transaction_runs_in_the_loop_and_is_logged() {
+  boot("", false);
+  fake::Exchange console;
+  console.headers["Authorization"] = "Basic YWRtaW46dGVzdC1vbmx5LXBhc3M=";  // admin:test-only-pass
+  console.headers["X-FullFill"] = "1";
+  auto press = [&](const char *target) { fake::request(fake::https, HTTP_POST, target, console); };
+
+  press("/tx?cmd=start");
+  TEST_CONTAINS("TX Otorisasi transaksi · Pembayaran QRIS", logs());
+  loopAfter(7000);  // the customer pays
+  TEST_CONTAINS("INFO TX Otorisasi transaksi · Pembayaran berhasil", logs());
+  press("/tx?cmd=fault");
+  TEST_CONTAINS("ERROR TX Otorisasi transaksi · Gangguan dispenser", logs());
+  press("/tx?cmd=end");
+  loopAfter(3000);
+  press("/tx?cmd=start");
+  press("/tx?cmd=expire");
+  TEST_CONTAINS("WARN TX Otorisasi transaksi · Pembayaran kedaluwarsa", logs());
+}
+
 void test_a_network_that_stays_away_falls_back_to_the_hotspot() {
   const uint32_t start = fake::clock_ms;
   boot("Lab WiFi", false);
@@ -148,6 +169,7 @@ int main() {
   UNITY_BEGIN();
   RUN_TEST(test_without_a_network_name_the_board_is_its_own_hotspot);
   RUN_TEST(test_it_joins_the_network_it_was_given);
+  RUN_TEST(test_the_simulated_transaction_runs_in_the_loop_and_is_logged);
   RUN_TEST(test_a_network_that_stays_away_falls_back_to_the_hotspot);
   RUN_TEST(test_it_keeps_trying_to_join_while_no_one_uses_the_hotspot);
   RUN_TEST(test_buttons_on_the_display_are_logged);

@@ -5,13 +5,15 @@ PlatformIO runs this before every build (extra_scripts). By hand:
     python3 web/build.py                    # regenerate src/web_page.h
     python3 web/build.py --html page.html   # the plain page, for the tests
 
-The logo and device illustrations come from the fullfill_device_console design
-package. Everything is inlined: in access-point mode there is no internet.
+The logo and the scenes come from the fullfill_device_console design package
+(the scenes are redrawn by art/character.py). Everything is inlined: in
+access-point mode there is no internet.
 """
 
 import base64
 import gzip
 import hashlib
+import json
 import pathlib
 import sys
 
@@ -22,8 +24,9 @@ except NameError:
     WEB = pathlib.Path(__file__).resolve().parent
 
 PARTS = {"CSS": "console.css", "JS": "console.js"}
-ARTWORK = {"LOGO_DARK": "logo-dark.png", "LOGO_LIGHT": "logo-light.png",
-           "DEVICE_DARK": "device-dark.svg", "DEVICE_LIGHT": "device-light.svg"}
+# The scene of each state, drawn by art/character.py from the design package.
+THEMES = ("dark", "light")
+ARTWORK = {"LOGO_DARK": "logo-dark.png", "LOGO_LIGHT": "logo-light.png"}
 
 
 def fill(page, key, value):
@@ -32,10 +35,22 @@ def fill(page, key, value):
     return page.replace(mark, value)
 
 
+def scenes():
+    """{theme: {state key: svg}}: one scene is mounted at a time, so their gradient ids never meet."""
+    out = {}
+    for theme in THEMES:
+        out[theme] = {}
+        for file in sorted((WEB / "art" / "scenes" / theme).glob("*.svg")):
+            out[theme][file.stem.split("-", 1)[1]] = file.read_text().strip()
+    # inside a script tag, "<" must not start a tag or a comment
+    return json.dumps(out, separators=(",", ":")).replace("<", "\\u003c")
+
+
 def assemble():
     page = (WEB / "src" / "index.html").read_text()
     for key, name in PARTS.items():
         page = fill(page, key, (WEB / "src" / name).read_text())
+    page = fill(page, "SCENES", scenes())
     for key, name in ARTWORK.items():
         page = fill(page, key, base64.b64encode((WEB / name).read_bytes()).decode())
     return page

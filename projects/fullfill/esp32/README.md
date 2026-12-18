@@ -31,15 +31,20 @@ connect to the access point `FullFill-S3` (password: `ADMIN_PASSWORD` in that fi
 
 Open <https://fullfill.local> (or <https://192.168.4.1> on the access point), user `admin`, password
 `ADMIN_PASSWORD`. The browser warns about the certificate the first time (see [HTTPS](#https));
-continue anyway. From there:
+continue anyway. The console has two pages (tabs in the header):
 
-- show the demo screens,
-- upload a new `.tft` to the display,
-- upload a new ESP32 firmware (`.pio/build/esp32s3/firmware.bin`).
+- **Pengisian air**: the water-fill flow in 13 states, with a scene for each. It is a **simulation**
+  until the sensors are wired: `lib/txsim/` plays the flow (payment, tumbler, weighing, pouring with the
+  pump slowing down, pause, expiry, fault) from the time and from the buttons, and logs each step. Pick
+  a channel and a target, press "Mulai transaksi", or try "Pembayaran kedaluwarsa" and "Gangguan
+  dispenser". The Nextion display is not driven by it. The page also lists the last device log lines,
+  with "Unduh log" for what the page holds (the board keeps the last 128 lines in RAM; they are lost on
+  restart).
+- **Informasi perangkat**: free heap, app flash, filesystem, physical flash, chip, Wi-Fi signal, uptime
+  and the display's model, baud rate and resolution, read from the board; and the uploads of a new
+  `.tft` (to the display) and a new ESP32 firmware (`.pio/build/esp32s3/firmware.bin`).
 
-The console also shows what the board is doing: free RAM and flash, chip, Wi-Fi signal, and a live
-log with a level filter, follow and download. The log holds the last 128 lines in RAM and is lost on
-restart. It covers the ESP32 only.
+The old demo-screen buttons are gone from the page; `POST /screen` still works.
 
 The data partition of the default table (1.5 MiB) carries a LittleFS. It is formatted on first boot
 only if it is empty.
@@ -80,9 +85,11 @@ Upgrading from a firmware without HTTPS: upload the new `firmware.bin` once thro
 | `src/web.*` | HTTPS server, routes and over-the-air updates |
 | `certs.py`, `lib/httputil/` | certificates; login check and redirect target |
 | `src/logger.*`, `lib/devlog/` | the device log |
+| `lib/txsim/` | the simulated water-fill transaction (13 states) |
 | `src/telemetry.*` | figures for "Informasi perangkat" |
 | `src/ota_health.*` | keeping or rolling back a new firmware |
 | `web/src/` | the console page; `web/build.py` gzips it into `src/web_page.h` before each build |
+| `web/art/` | the 26 scenes (13 states, dark and light): `source/` is the design package's, `character.py` redraws the woman with the proportions of a figure drawing, `scenes/` is what the page embeds (`python3 web/art/character.py web/art/scenes`) |
 | `test/`, `web/test/` | tests; `test/fakes/` stands in for the hardware |
 
 ## Tests
@@ -106,7 +113,7 @@ pio test -e native       # firmware tests without measuring
 |---|---|---|
 | `cpp` | all of `src/` and `lib/` against stand-ins for the hardware (`test/fakes/`) | 100% lines and functions, 97% branches |
 | `web` | the console in a real browser, against a stand-in board | 100% lines and functions, 98% branches |
-| `py` | `certs.py`, `web/build.py`, `version.py`, and `ota.sh` with a stand-in `curl` | 100% lines and branches (`ota.sh` is tested, not measured) |
+| `py` | `certs.py`, `web/build.py`, `version.py`, and `ota.sh` with a stand-in `curl`; the scenes match `character.py` | 100% lines and branches (`ota.sh` is tested, not measured) |
 
 The stand-ins behave the way we expect the chip, its libraries and the display to behave. Passing
 tests show the firmware's logic is right under that assumption, not that it works on the board.
@@ -122,7 +129,9 @@ cannot add that header.
 | Route | |
 |---|---|
 | `GET /status` | display, network, mode, uptime, reset reason, last upload, `device` figures |
+| `GET /tx` | the simulated transaction: state, step, readings, what the footer buttons do |
 | `GET /logs?since=N` | up to 40 log lines numbered `N` or later: `{boot, next, lost, lines}` |
+| `POST /tx?cmd=` | `start`, `cancel`, `pause`, `resume`, `end`, `expire`, `fault`; or `?channel=panas\|normal\|dingin`, `?target=300\|500\|750` (idle only). 409 when not allowed now |
 | `POST /screen?name=` | `auto`, `ready`, `quota`, `fill`, `confirm`, `offline` |
 | `POST /tft?baud=` | new display file; the body is the file |
 | `POST /firmware` | new firmware, the body is the file; refused if larger than the OTA partition |

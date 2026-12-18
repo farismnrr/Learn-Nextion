@@ -16,6 +16,12 @@
 
 static Nextion nextion;
 static Demo demo(nextion);
+// The transaction is simulated until the sensors are wired: each step is logged like a real one.
+static txsim::Machine transaction([](int level, const char *message) {
+  if (level == 2) logger::error("TX", "%s", message);
+  else if (level == 1) logger::warn("TX", "%s", message);
+  else logger::info("TX", "%s", message);
+});
 static uint32_t lastDetect = 0;
 
 static void logDisplay() {
@@ -65,7 +71,7 @@ void setup() {
   logDisplay();
   demo.show(Screen::Ready);
   startNetwork();
-  const bool serving = startWeb(nextion, demo);
+  const bool serving = startWeb(nextion, demo, transaction);
   if (!serving) {
     logger::error("WEB", "Server HTTPS gagal jalan");
     if (firmwarePending()) ESP.restart();  // back to the firmware that could be reached
@@ -102,6 +108,7 @@ static void serveDisplay() {
   }
 
   demo.tick();
+  transaction.tick(millis());
 }
 
 void loop() {

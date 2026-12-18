@@ -4,6 +4,7 @@
 
 #include "demo.h"
 #include "nextion.h"
+#include "txsim.h"
 
 // False if the HTTPS server did not start. Requests are served by its own task.
-bool startWeb(Nextion &display, Demo &demo);
+bool startWeb(Nextion &display, Demo &demo, txsim::Machine &transaction);

@@ -1,17 +1,34 @@
 const $=id=>document.getElementById(id), all=q=>[...document.querySelectorAll(q)];
-const KEEP=500;                      // log lines the page holds; the board holds 128
+const KEEP=500, SHOWN=6;             // log lines the page holds, and the ones it shows
 const POST={method:'POST',headers:{'X-FullFill':'1'}};
-let busy=false, follow=true, since=0, boot=null;
+const SCENES=JSON.parse($('scenes').textContent);   // {theme: {state key: svg}}
+let busy=false, page='air', since=0, boot=null, bootAt=null, sceneKey='';
+const lines=[];
 
+/* ── theme ─────────────────────────────────────────────────────────── */
 function setTheme(name){
   document.documentElement.dataset.theme=name;
-  all('[data-theme-set]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.themeSet===name));
+  // the button offers the other theme
+  $('themeLabel').textContent=name==='dark'?'Light':'Dark';
+  $('themeIcon').setAttribute('href',name==='dark'?'#sun':'#moon');
+  if(last)showScene(last);
 }
-all('[data-theme-set]').forEach(b=>b.onclick=()=>{
-  setTheme(b.dataset.themeSet);
-  try{localStorage.setItem('fullfill-theme',b.dataset.themeSet)}catch(e){}
-});
-setTheme(document.documentElement.dataset.theme);
+$('theme').onclick=()=>{
+  const name=document.documentElement.dataset.theme==='dark'?'light':'dark';
+  setTheme(name);
+  try{localStorage.setItem('fullfill-theme',name)}catch(e){}
+};
+
+/* ── pages ─────────────────────────────────────────────────────────── */
+function route(){
+  page=location.hash==='#device'?'device':'air';
+  for(const name of ['air','device']){
+    $(name).hidden=name!==page;
+    if(name===page)$('tab-'+name).setAttribute('aria-current','page');else $('tab-'+name).removeAttribute('aria-current');
+  }
+  poll();
+}
+addEventListener('hashchange',route);
 
 function net(color,text){$('netbox').style.color=`var(--${color})`;$('net').textContent=text}
 
@@ -21,99 +38,140 @@ async function get(path){
   return r.json();
 }
 
-/* ── status and device figures ─────────────────────────────────────── */
+/* ── device information ────────────────────────────────────────────── */
 const decimal=(n,digits)=>n.toLocaleString('id-ID',{minimumFractionDigits:digits,maximumFractionDigits:digits});
 const kib=n=>decimal(n/1024,0)+' KiB', mib=n=>decimal(n/1048576,1)+' MiB';
-
-// A meter shows what is free; without a total there is nothing to measure.
-function meter(id,free,total,format,of,note){
-  const percent=total?Math.round(100*free/total):0;
-  $(id+'Free').textContent=total?format(free):'N/A';
-  $(id+'Of').textContent=of;
-  $(id+'Note').textContent=note;
-  $(id+'Bar').style.width=percent+'%';
-  $(id+'Bar').parentElement.setAttribute('aria-valuenow',percent);
-}
+const RESOLUTION={NX8048:'800 × 480',NX4827:'480 × 272'};
 
 function device(d){
-  meter('ram',d.heapFree,d.heapTotal,kib,`dari ${kib(d.heapTotal)} heap internal`,
-        `Minimum bebas: ${kib(d.heapMin)}`+(d.psramTotal?` · PSRAM ${mib(d.psramFree)}`:''));
-  meter('app',d.appSize-d.sketchSize,d.appSize,mib,`dari ${mib(d.appSize)} partisi`,`Firmware: ${mib(d.sketchSize)}`);
-  if(!d.fs)meter('fs',0,0,mib,'tidak ada','Tanpa partisi data');
-  else if(d.fs.used===null)meter('fs',0,0,mib,`dari ${mib(d.fs.total)} partisi`,'Berisi data lain, tidak disentuh');
-  else meter('fs',d.fs.total-d.fs.used,d.fs.total,mib,`dari ${mib(d.fs.total)} volume`,`Terpakai: ${kib(d.fs.used)}`);
-  $('soc').textContent=d.chip;
-  $('cpu').textContent=d.cpuMHz+' MHz';
-  $('flash').textContent=d.flashSize?decimal(d.flashSize/1048576,0)+' MiB':'N/A';
+  $('heapV').textContent=kib(d.heapFree);
+  $('heapN').textContent=`Total ${kib(d.heapTotal)} / minimum ${kib(d.heapMin)}`+(d.psramTotal?` · PSRAM ${mib(d.psramFree)}`:'');
+  $('appV').textContent=mib(d.appSize-d.sketchSize);
+  $('appN').textContent=`Firmware ${mib(d.sketchSize)} / partisi ${mib(d.appSize)}`;
+  if(!d.fs){$('fsV').textContent='N/A';$('fsN').textContent='Tanpa partisi data'}
+  else if(d.fs.used===null){$('fsV').textContent=mib(d.fs.total);$('fsN').textContent='Berisi data lain, tidak disentuh'}
+  else{$('fsV').textContent=mib(d.fs.total-d.fs.used);$('fsN').textContent=`Kapasitas ${mib(d.fs.total)} / terpakai ${kib(d.fs.used)}`}
+  const flash=d.flashSize?Math.round(d.flashSize/1048576):0, psram=d.psramTotal?Math.round(d.psramTotal/1048576):0;
+  $('flashV').textContent=flash?flash+' MB':'N/A';
+  $('flashN').textContent=flash?`Konfigurasi board N${flash}`+(psram?`R${psram}`:''):'Ukuran tidak terbaca';
+  $('soc').textContent=d.chip+' · '+d.cpuMHz+' MHz';
   $('rssi').textContent=d.rssi===null?'—':d.rssi+' dBm';
 }
+
+function uptime(t){return t<600?t+' s':t<3600?Math.floor(t/60)+' mnt':Math.floor(t/3600)+' j '+Math.floor(t%3600/60)+' mnt'}
 
 async function status(){
   try{
     const s=await get('/status');
     $('model').textContent=s.model||'Tidak terdeteksi';
-    $('baudnow').textContent=s.model?s.baud+' baud':'cek kabel dan daya';
-    $('ssid').textContent=s.online?s.ssid:'Hotspot FullFill-S3';
-    $('ip').textContent=$('ip2').textContent=s.ip;
-    $('button').textContent=s.button||'—';
-    const t=s.uptime;
-    $('uptime').textContent=t<600?t+' s':t<3600?Math.floor(t/60)+' mnt':Math.floor(t/3600)+' j '+Math.floor(t%3600/60)+' mnt';
-    all('[data-screen]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.screen===s.mode));
+    $('baud').textContent=s.model?s.baud:'—';
+    $('resolution').textContent=RESOLUTION[s.model.slice(0,6)]||'—';
+    $('uptime').textContent=uptime(s.uptime);
+    $('ip').textContent=s.ip;
+    if(bootAt===null)bootAt=Date.now()-s.uptime*1000;   // log lines count from boot
     if(s.device)device(s.device);
-    s.online?net('primary','Terhubung'):net('amber','Mode hotspot');
+    s.online?net('green','Terhubung'):net('amber','Mode hotspot');
     return true;
   }catch(e){net('coral','Tidak terjangkau');return false}
 }
 
-/* ── log ───────────────────────────────────────────────────────────── */
-const two=n=>String(n).padStart(2,'0');
-const clock=ms=>{const s=Math.floor(ms/1000);return `${two(Math.floor(s/3600))}:${two(Math.floor(s/60)%60)}:${two(s%60)}`};
-const visible=()=>all('#lines .line').filter(l=>$('log').dataset.filter==='ALL'||l.dataset.level===$('log').dataset.filter);
+/* ── the transaction ───────────────────────────────────────────────── */
+let last=null;
+const rupiah=n=>'Rp '+n.toLocaleString('id-ID');
 
-// Text only: a message may hold anything, such as a Wi-Fi name.
-function addLine(time,level,source,message){
-  const line=document.createElement('div');
-  line.className='line';line.dataset.level=level;
-  for(const [tag,text] of [['span',time],['b',level],['span',source],['span',message]]){
-    const cell=document.createElement(tag);cell.textContent=text;line.append(cell);
-  }
-  $('lines').append(line);
-  while($('lines').childElementCount>KEEP)$('lines').firstChild.remove();
+function showScene(t){
+  const key=document.documentElement.dataset.theme+'/'+t.key;
+  if(key===sceneKey)return;
+  sceneKey=key;
+  $('scene').innerHTML=SCENES[document.documentElement.dataset.theme][t.key];   // our own artwork, one at a time
 }
 
+function transaction(t){
+  last=t;
+  showScene(t);
+  all('#steps li').forEach((li,i)=>{
+    const state=i+1<t.step?'done':i+1===t.step?'active':'todo';
+    li.dataset.state=state;
+    li.querySelector('.n').textContent=state==='done'?'✓':i+1;
+  });
+  $('price').textContent=rupiah(t.price);
+  const idle=t.state===0;
+  all('[data-channel]').forEach(b=>{b.setAttribute('aria-pressed',b.dataset.channel===t.channel);b.disabled=!idle});
+  all('[data-target]').forEach(b=>{b.setAttribute('aria-pressed',+b.dataset.target===t.target);b.disabled=!idle});
+  $('ir').textContent=t.ir?'Terdeteksi':'Kosong';
+  $('payment').textContent=t.payment;
+  $('gross').textContent=t.gross+' g';
+  $('waterMl').textContent=t.water+' ml';
+  $('valve').textContent=t.valve;
+  $('valve').classList.toggle('run',t.valve!=='STOP');
+  const percent=Math.round(100*t.pwm/255);
+  $('pwm').textContent=`PWM ${t.pwm} / 255`;
+  $('pwmPct').textContent=percent+'%';
+  $('pwmBar').style.width=percent+'%';
+  $('pwmBar').parentElement.setAttribute('aria-valuenow',percent);
+  all('#profiles li').forEach(li=>{if(li.dataset.profile===t.valve)li.setAttribute('aria-current','true');else li.removeAttribute('aria-current')});
+  $('stTitle').textContent=t.title;
+  $('stText').textContent=t.text;
+  for(const [id,label,cmd] of [['primary',t.action,t.command],['alt',t.alt,t.altCommand]]){
+    $(id).hidden=!label;$(id).textContent=label;$(id).dataset.cmd=cmd;
+  }
+  // what can be tried: a payment can lapse, a running step can fail
+  all('.try [data-cmd]').forEach(b=>b.disabled=b.dataset.cmd==='expire'?t.state!==1:!((t.state>=2&&t.state<=8)||t.state===11));
+}
+
+async function tx(){
+  try{transaction(await get('/tx'));return true}
+  catch(e){net('coral','Tidak terjangkau');return false}
+}
+
+async function press(path){
+  try{
+    const r=await fetch(path,POST);
+    if(r.ok)transaction(await r.json());
+  }catch(e){}
+  poll();
+}
+all('[data-cmd]').forEach(b=>b.onclick=()=>press('/tx?cmd='+b.dataset.cmd));
+all('[data-channel]').forEach(b=>b.onclick=()=>press('/tx?channel='+b.dataset.channel));
+all('[data-target]').forEach(b=>b.onclick=()=>press('/tx?target='+b.dataset.target));
+
+/* ── log ───────────────────────────────────────────────────────────── */
+const two=n=>String(n).padStart(2,'0');
+const clock=ms=>{const d=new Date(bootAt===null?ms:bootAt+ms);return bootAt===null?`${two(Math.floor(ms/3600000))}:${two(Math.floor(ms/60000)%60)}:${two(Math.floor(ms/1000)%60)}`:`${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`};
+
 function showLog(){
-  $('logcount').textContent=visible().length+' baris · Ring buffer';
-  if(follow)$('log').scrollTop=$('log').scrollHeight;
+  const rows=lines.slice(-SHOWN).reverse().map(l=>{
+    const row=document.createElement('li');row.dataset.level=l.level;
+    const dot=document.createElement('i');dot.className='d';
+    // text only: a message may hold anything, such as a Wi-Fi name
+    const time=document.createElement('time'), message=document.createElement('span'), source=document.createElement('em');
+    time.textContent=l.time;message.textContent=l.message;source.textContent=l.source;
+    row.append(dot,time,message,source);
+    return row;
+  });
+  $('lines').replaceChildren(...rows);
 }
 
 async function logs(){
   try{
-    for(let page=0;page<4;page++){
+    let fresh=false;
+    for(let n=0;n<4;n++){
       const r=await get('/logs?since='+since);
-      if(boot!==null&&r.boot!==boot){boot=r.boot;since=0;$('lines').replaceChildren();continue}
+      if(boot!==null&&r.boot!==boot){boot=r.boot;since=0;bootAt=null;lines.length=0;continue}
       boot=r.boot;
-      if(r.lost)addLine('—','WARN','CONSOLE',`${r.lost} baris terlewat`);
-      for(const [,ms,level,source,message] of r.lines)addLine(clock(ms),level,source,message);
+      if(r.lost)lines.push({time:'—',level:'WARN',source:'CONSOLE',message:`${r.lost} baris terlewat`});
+      for(const [,ms,level,source,message] of r.lines)lines.push({time:clock(ms),level,source,message});
+      fresh=fresh||r.lost>0||r.lines.length>0;
       since=r.next;
       if(r.lines.length<40)break;
     }
-    showLog();
-  }catch(e){}   // status() already says the board is unreachable
+    lines.splice(0,Math.max(0,lines.length-KEEP));
+    if(fresh)showLog();
+  }catch(e){}   // tx() already says the board is unreachable
 }
 
-all('[data-level]').filter(e=>e.tagName==='BUTTON').forEach(b=>b.onclick=()=>{
-  $('log').dataset.filter=b.dataset.level;
-  all('.chips button').forEach(c=>c.setAttribute('aria-pressed',c===b));
-  showLog();
-});
-$('follow').onclick=()=>{
-  follow=!follow;
-  $('follow').setAttribute('aria-pressed',follow);
-  $('follow').textContent=follow?'Ikuti: aktif':'Ikuti: mati';
-  showLog();
-};
 $('download').onclick=()=>{
-  const text=visible().map(l=>[...l.children].map(c=>c.textContent).join('\t')).join('\n')+'\n';
+  const text=lines.map(l=>[l.time,l.level,l.source,l.message].join('\t')).join('\n')+'\n';
   const link=document.createElement('a'), now=new Date();
   link.href=URL.createObjectURL(new Blob([text],{type:'text/plain'}));
   link.download=`fullfill-log-${now.getFullYear()}${two(now.getMonth()+1)}${two(now.getDate())}-${two(now.getHours())}${two(now.getMinutes())}.txt`;
@@ -123,25 +181,25 @@ $('download').onclick=()=>{
 
 /* ── polling ───────────────────────────────────────────────────────── */
 // One request at a time, and none during an upload or in a hidden tab: the board
-// serves one client at a time and the link may be weak.
-let timer;
+// serves one client at a time and the link may be weak. The transaction moves
+// every second; the device figures change slowly.
+let timer, cycle=0, reachable=false;
 async function poll(){
   clearTimeout(timer);
-  if(!busy&&!document.hidden&&await status())await logs();
+  if(!busy&&!document.hidden){
+    if(page==='device'||!reachable||cycle%5===0)reachable=await status();
+    if(reachable&&page==='air'&&await tx())await logs();
+    cycle++;
+  }
   clearTimeout(timer);
-  timer=setTimeout(poll,2000);
+  timer=setTimeout(poll,page==='air'?1000:2000);
 }
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll()});
-
-all('[data-screen]').forEach(b=>b.onclick=async()=>{
-  try{await fetch('/screen?name='+b.dataset.screen,POST)}catch(e){}
-  poll();
-});
 
 /* ── updates ───────────────────────────────────────────────────────── */
 function lock(on){
   busy=on;
-  all('[data-screen],select,input[type=file]').forEach(e=>e.disabled=on);
+  all('input[type=file],[data-cmd],[data-channel],[data-target]').forEach(e=>e.disabled=on);
   all('.upload').forEach(b=>b.disabled=on||!$(b.dataset.kind).files.length);
 }
 
@@ -150,7 +208,7 @@ function progress(percent){
   $('fill').parentElement.setAttribute('aria-valuenow',percent);
 }
 
-function result(text,kind){$('msg').textContent=text;$('foot').className='foot '+(kind||'')}
+function result(text,kind){$('msg').textContent=text;$('foot').className='note '+(kind||'')}
 
 all('input[type=file]').forEach(input=>input.onchange=()=>{
   const label=document.querySelector(`label[for=${input.id}]`), file=input.files[0];
@@ -175,11 +233,12 @@ all('.upload').forEach(button=>button.onclick=()=>{
   };
   x.onerror=()=>{lock(false);result('Koneksi putus saat upload.','bad');poll()};
   // The body is the file itself; the board takes its size from the request.
-  x.open('POST',kind==='tft'?`/tft?baud=${$('baud').value}`:'/firmware');
+  x.open('POST',kind==='tft'?'/tft':'/firmware');
   x.setRequestHeader('X-FullFill','1');
   x.setRequestHeader('Content-Type','application/octet-stream');
   x.send(file);
 });
 
 onbeforeunload=e=>{if(busy)e.preventDefault()};
-poll();
+setTheme(document.documentElement.dataset.theme);
+route();

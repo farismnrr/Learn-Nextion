@@ -11,106 +11,98 @@ document.documentElement.dataset.theme=theme||(matchMedia('(prefers-color-scheme
 <style>
 {{CSS}}</style></head><body>
 <svg style="display:none">
-<symbol id="screen" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
-<symbol id="wifi" viewBox="0 0 24 24"><path d="M3 9a14 14 0 0118 0M6 12.500a9 9 0 0112 0M9 16a4.500 4.500 0 016 0"/><circle cx="12" cy="19" r=".75"/></symbol>
-<symbol id="push" viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="10" rx="5"/><circle cx="9" cy="12" r="2"/></symbol>
-<symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
-<symbol id="loop" viewBox="0 0 24 24"><path d="M20 8a8 8 0 00-14-2L4 8m0-5v5h5m-5 8a8 8 0 0014 2l2-2m0 5v-5h-5"/></symbol>
-<symbol id="ready" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
-<symbol id="cup" viewBox="0 0 24 24"><path d="M5 5h14l-2 15H7L5 5zm1 8h12"/></symbol>
-<symbol id="waves" viewBox="0 0 24 24"><path d="M3 7c3-4 6 4 9 0s6 4 9 0M3 12c3-4 6 4 9 0s6 4 9 0M3 17c3-4 6 4 9 0s6 4 9 0"/></symbol>
-<symbol id="ask" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="3"/><path d="m8 18-3 3v-3m3-7 3 3 5-6"/></symbol>
-<symbol id="warn" viewBox="0 0 24 24"><path d="M10.300 4.700a2 2 0 013.400 0l8 14A1.500 1.500 0 0120.400 21H3.600a1.500 1.500 0 01-1.300-2.300zM12 9v4"/><circle cx="12" cy="17" r=".8"/></symbol>
-<symbol id="doc" viewBox="0 0 24 24"><path d="M6 3h8l5 5v13H6a2 2 0 01-2-2V5a2 2 0 012-2zm8 0v6h5M8 14h7m-7 3h5"/></symbol>
-<symbol id="up" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5a1 1 0 001 1h14a1 1 0 001-1v-5"/></symbol>
-<symbol id="chip" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="10" y="10" width="4" height="4" rx=".5"/><path d="M9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4"/></symbol>
-<symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><circle cx="12" cy="8" r=".8"/></symbol>
 <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.500"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.500 1.500m11 11L19 19M5 19l1.500-1.500m11-11L19 5"/></symbol>
 <symbol id="moon" viewBox="0 0 24 24"><path d="M21 14.500A9 9 0 019.500 3a9 9 0 1011.500 11.500z"/></symbol>
+<symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><circle cx="12" cy="8" r=".8"/></symbol>
 </svg>
 <main>
 <header>
-<div class="logo" role="img" aria-label="FullFill"></div>
+<div class="brand"><div class="logo" role="img" aria-label="FullFill"></div><span class="app">ESP32 Device Console</span></div>
+<nav aria-label="Halaman"><a href="#air" id="tab-air">Pengisian air</a><a href="#device" id="tab-device">Informasi perangkat</a></nav>
 <div class="net" role="status" id="netbox"><i class="dot"></i><span id="net">Menghubungkan…</span></div>
-<div class="theme" role="group" aria-label="Tema tampilan">
-<button data-theme-set="light"><svg class="i"><use href="#sun"/></svg><span>Light</span></button>
-<button data-theme-set="dark"><svg class="i"><use href="#moon"/></svg><span>Dark</span></button>
-</div>
+<span class="ip" id="ip">—</span>
+<button class="themebtn" id="theme" aria-label="Ganti tema"><svg class="i"><use id="themeIcon" href="#sun"/></svg><span id="themeLabel">Light</span></button>
 </header>
-<h1>Perangkat</h1><p class="sub">Kelola layar dan firmware dispenser.</p>
 
-<div class="top">
-<section class="hero"><b>FullFill</b><span class="model">Nextion 5″ · ESP32</span><span class="local">Perangkat lokal</span><span class="ip" id="ip">—</span><div class="device" aria-hidden="true"></div></section>
-<section class="card status"><h3>Status perangkat</h3>
-<div class="row"><span class="ico"><svg class="i"><use href="#screen"/></svg></span><div class="body"><span class="name">Layar</span><span class="value"><span id="model">—</span><small id="baudnow"></small></span></div></div>
-<div class="row"><span class="ico"><svg class="i"><use href="#wifi"/></svg></span><div class="body"><span class="name">Wi-Fi</span><span class="value"><span id="ssid">—</span><small id="ip2"></small></span></div></div>
-<div class="row"><span class="ico"><svg class="i"><use href="#push"/></svg></span><div class="body"><span class="name">Tombol</span><span class="value" id="button">—</span></div></div>
-<div class="row"><span class="ico"><svg class="i"><use href="#clock"/></svg></span><div class="body"><span class="name">Uptime</span><span class="value" id="uptime">—</span></div></div>
+<section id="air" class="air">
+<div class="titles"><h1>Pengisian air <small class="badge">Simulasi</small></h1><p class="sub">Kelola transaksi dan pantau kondisi dispenser.</p></div>
+
+<section class="panel config" aria-label="Pengaturan transaksi">
+<div class="field"><span>Channel</span><div class="seg" role="group" aria-label="Channel">
+<button data-channel="panas" aria-pressed="false">Panas</button><button data-channel="normal" aria-pressed="true">Normal</button><button data-channel="dingin" aria-pressed="false">Dingin</button></div></div>
+<div class="field"><span>Target air</span><div class="seg" role="group" aria-label="Target air">
+<button data-target="300" aria-pressed="true">300 ml</button><button data-target="500" aria-pressed="false">500 ml</button><button data-target="750" aria-pressed="false">750 ml</button></div></div>
+<div class="field"><span>Harga</span><b class="big" id="price">Rp 2.000</b></div>
+<div class="field gateway"><span>Payment gateway</span><div><b class="big">Midtrans</b><em>QRIS</em></div></div>
 </section>
-</div>
 
-<h2>Informasi perangkat</h2><p class="sub">ESP32 · Langsung dari board</p>
-<div class="meters">
-<section class="card meter"><h3>RAM bebas</h3><b id="ramFree">—</b><span class="of" id="ramOf">heap internal</span><div class="bar" role="meter" aria-label="RAM bebas" aria-valuemin="0" aria-valuemax="100"><i id="ramBar"></i></div><p id="ramNote">&nbsp;</p></section>
-<section class="card meter"><h3>Flash aplikasi bebas</h3><b id="appFree">—</b><span class="of" id="appOf">partisi aplikasi</span><div class="bar" role="meter" aria-label="Flash aplikasi bebas" aria-valuemin="0" aria-valuemax="100"><i id="appBar"></i></div><p id="appNote">&nbsp;</p></section>
-<section class="card meter"><h3>Filesystem bebas</h3><b id="fsFree">—</b><span class="of" id="fsOf">volume</span><div class="bar" role="meter" aria-label="Filesystem bebas" aria-valuemin="0" aria-valuemax="100"><i id="fsBar"></i></div><p id="fsNote">&nbsp;</p></section>
-</div>
-<dl class="card stats">
-<div><dt>Chip</dt><dd id="soc">—</dd></div>
-<div><dt>CPU</dt><dd id="cpu">—</dd></div>
-<div><dt>Flash fisik</dt><dd id="flash">—</dd></div>
-<div><dt>Sinyal Wi-Fi</dt><dd id="rssi">—</dd></div>
+<section class="panel flow" aria-label="Alur transaksi"><h2>Alur transaksi</h2>
+<ol id="steps">
+<li><span class="n">1</span><div><b>Pembayaran QRIS</b><small>Otorisasi transaksi</small></div></li>
+<li><span class="n">2</span><div><b>Letakkan tumbler</b><small>Deteksi IR</small></div></li>
+<li><span class="n">3</span><div><b>Timbang awal</b><small>Pembacaan HX711</small></div></li>
+<li><span class="n">4</span><div><b>Mulai pengisian</b><small>Sensor touchless</small></div></li>
+<li><span class="n">5</span><div><b>Air mengalir</b><small>Pengaturan aliran</small></div></li>
+<li><span class="n">6</span><div><b>Timbang akhir</b><small>Verifikasi berat</small></div></li>
+<li><span class="n">7</span><div><b>Ambil tumbler</b><small>Pembersihan transaksi</small></div></li>
+</ol></section>
+
+<section class="panel scene" id="scene" role="img" aria-label="Ilustrasi dispenser"></section>
+
+<section class="panel status" aria-label="Status perangkat"><h2>Status perangkat</h2>
+<dl>
+<div><dt>IR / tumbler</dt><dd id="ir">—</dd></div>
+<div><dt>Pembayaran</dt><dd id="payment">—</dd></div>
+<div><dt>Berat bruto</dt><dd id="gross">—</dd></div>
+<div><dt>Air terbaca</dt><dd id="waterMl">—</dd></div>
+<div><dt>Valve / pump</dt><dd id="valve">—</dd></div>
 </dl>
+<div class="pwm"><span id="pwm">PWM 0 / 255</span><span id="pwmPct">0%</span></div>
+<div class="bar" role="meter" aria-label="Daya pompa" aria-valuemin="0" aria-valuemax="100"><i id="pwmBar"></i></div>
+<h3>Profil aliran</h3>
+<ul class="profiles" id="profiles"><li data-profile="NORMAL"><span>NORMAL</span><b>255</b></li><li data-profile="MEDIUM"><span>MEDIUM</span><b>227</b></li><li data-profile="SLOW"><span>SLOW</span><b>180</b></li></ul>
+</section>
 
-<h2>Layar demo</h2><p class="sub">Pilih tampilan untuk pengujian.</p>
-<div class="demo">
-<button data-screen="auto" aria-pressed="false"><svg class="i"><use href="#loop"/></svg>Auto</button>
-<button data-screen="ready" aria-pressed="false"><svg class="i"><use href="#ready"/></svg>Ready</button>
-<button data-screen="quota" aria-pressed="false"><svg class="i"><use href="#cup"/></svg>Kuota</button>
-<button data-screen="fill" aria-pressed="false"><svg class="i"><use href="#waves"/></svg>Mengalir</button>
-<button data-screen="confirm" aria-pressed="false"><svg class="i"><use href="#ask"/></svg>Konfirmasi</button>
-<button data-screen="offline" aria-pressed="false"><svg class="i"><use href="#warn"/></svg>Gangguan</button>
+<div class="foot">
+<div class="state"><h2 id="stTitle">—</h2><p id="stText" aria-live="polite">&nbsp;</p></div>
+<div class="actions"><button class="ghost" id="alt" data-cmd="" hidden></button><button class="primary" id="primary" data-cmd="" hidden></button></div>
 </div>
 
-<h2>Pembaruan</h2><p class="sub">Unggah file untuk memperbarui perangkat.</p>
-<div class="updates">
-<section class="card">
-<div class="cardtitle"><span class="ico"><svg class="i"><use href="#screen"/></svg></span><div><h3>Update layar</h3><p>File .tft</p></div></div>
-<input type="file" id="tft" accept=".tft">
-<label class="file" for="tft"><svg class="i"><use href="#doc"/></svg><span class="name">Belum ada file</span><b>Pilih file</b></label>
-<div class="opt"><label for="baud">Baud rate upload</label><select id="baud"><option selected>512000</option><option>921600</option><option>230400</option><option>115200</option></select></div>
-<button class="upload" data-kind="tft" disabled><svg class="i"><use href="#up"/></svg>Unggah</button>
+<p class="try"><span>Uji skenario</span><button class="ghost" data-cmd="expire" disabled>Pembayaran kedaluwarsa</button><button class="ghost" data-cmd="fault" disabled>Gangguan dispenser</button></p>
+
+<section class="logsec" aria-label="Log perangkat">
+<div class="loghead"><h2>Log perangkat</h2><button class="ghost" id="download">Unduh log</button></div>
+<ul id="lines" role="log" aria-live="off"></ul>
 </section>
-<section class="card">
-<div class="cardtitle"><span class="ico"><svg class="i"><use href="#chip"/></svg></span><div><h3>Update firmware ESP32</h3><p>File .bin</p></div></div>
-<input type="file" id="firmware" accept=".bin">
-<label class="file" for="firmware"><svg class="i"><use href="#doc"/></svg><span class="name">Belum ada file</span><b>Pilih file</b></label>
-<div class="opt">Firmware ESP32 (.bin)</div>
-<button class="upload" data-kind="firmware" disabled><svg class="i"><use href="#up"/></svg>Unggah</button>
 </section>
+
+<section id="device" class="device" hidden>
+<div class="titles"><h1>Informasi perangkat</h1><p class="sub">Koneksi, memori dan pemeliharaan.</p></div>
+<div class="cards">
+<section class="panel card"><h3>Free heap</h3><b id="heapV">—</b><small id="heapN">Total heap / minimum free heap</small></section>
+<section class="panel card"><h3>Flash aplikasi</h3><b id="appV">—</b><small id="appN">Ukuran firmware / sisa partisi</small></section>
+<section class="panel card"><h3>Filesystem</h3><b id="fsV">—</b><small id="fsN">Kapasitas / sisa storage</small></section>
+<section class="panel card"><h3>Flash fisik</h3><b id="flashV">—</b><small id="flashN">Konfigurasi board</small></section>
+</div>
+<div class="pair">
+<section class="panel list"><h2>Sistem</h2>
+<dl><div><dt>Chip</dt><dd id="soc">—</dd></div><div><dt>Wi-Fi RSSI</dt><dd id="rssi">—</dd></div><div><dt>Uptime</dt><dd id="uptime">—</dd></div></dl></section>
+<section class="panel list"><h2>Layar Nextion</h2>
+<dl><div><dt>Model</dt><dd id="model">—</dd></div><div><dt>Baud rate</dt><dd id="baud">—</dd></div><div><dt>Resolusi</dt><dd id="resolution">—</dd></div></dl></section>
+</div>
+<div class="pair">
+<section class="panel update"><h2>Update layar</h2><p>File .tft</p>
+<input type="file" id="tft" accept=".tft"><label class="file" for="tft"><span class="name">Belum ada file</span><b>Pilih file</b></label>
+<button class="ghost upload" data-kind="tft" disabled>Unggah</button></section>
+<section class="panel update"><h2>Update firmware ESP32</h2><p>File .bin</p>
+<input type="file" id="firmware" accept=".bin"><label class="file" for="firmware"><span class="name">Belum ada file</span><b>Pilih file</b></label>
+<button class="ghost upload" data-kind="firmware" disabled>Unggah</button></section>
 </div>
 <div class="progresshead"><span>Progress upload</span><span id="pct">0%</span></div>
 <div class="bar" role="progressbar" aria-label="Progres upload" aria-valuemin="0" aria-valuemax="100"><i id="fill"></i></div>
-<div class="foot" id="foot" aria-live="polite"><svg class="i"><use href="#info"/></svg><span id="msg">Jangan cabut daya selama upload.</span></div>
-
-<h2>Live logs</h2><p class="sub">Log ESP32 sejak boot</p>
-<section class="card logs">
-<div class="tools">
-<div class="chips" role="group" aria-label="Filter level">
-<button data-level="ALL" aria-pressed="true">Semua</button>
-<button data-level="INFO" aria-pressed="false">Info</button>
-<button data-level="WARN" aria-pressed="false">Warn</button>
-<button data-level="ERROR" aria-pressed="false">Error</button>
-</div>
-<button class="chip" id="follow" aria-pressed="true">Ikuti: aktif</button>
-<button class="chip" id="download">Unduh</button>
-</div>
-<div class="log" id="log" role="log" aria-live="off" aria-label="Log perangkat" tabindex="0" data-filter="ALL">
-<div class="line head" aria-hidden="true"><span>WAKTU</span><span>LEVEL</span><span>SUMBER</span><span>PESAN</span></div>
-<div id="lines"></div>
-</div>
-<p class="logfoot"><span id="logcount">0 baris · Ring buffer</span><span>Sumber lain tersedia jika diteruskan ke ESP32</span></p>
+<div class="note" id="foot" aria-live="polite"><svg class="i"><use href="#info"/></svg><span id="msg">Jangan cabut daya selama upload.</span></div>
 </section>
 </main>
+<script type="application/json" id="scenes">{{SCENES}}</script>
 <script>
 {{JS}}</script></body></html>

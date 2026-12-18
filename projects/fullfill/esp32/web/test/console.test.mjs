@@ -30,14 +30,23 @@ const DEVICE = {
   appSize: 3342336, sketchSize: 1131072, otaSize: 3342336, flashSize: 16777216,
   chip: 'ESP32-S3', cpuMHz: 240, rssi: -58, fs: { total: 1572864, used: 8192 },
 };
+const KEYS = ['home', 'payment', 'paid', 'place', 'weigh_initial', 'ready_fill', 'dispensing', 'weigh_final', 'remove',
+              'reset', 'expired', 'pause', 'device_error'];
+const HOME = {
+  sim: true, state: 0, key: 'home', title: 'Dispenser siap digunakan', text: 'Pilih channel dan volume, lalu mulai transaksi.',
+  step: 0, channel: 'normal', target: 300, price: 2000, ir: false, payment: '—', gross: 0, water: 0, pwm: 0, valve: 'STOP',
+  action: 'Mulai transaksi', command: 'start', alt: '', altCommand: '',
+};
 let board;
 const reset = () => {
   board = {
     boot: 1, mode: 'auto', posts: [], polls: 0, lost: 0,
     status: {},           // fields that replace the normal answer
-    statusCode: 200, logsCode: 200,
+    statusCode: 200, logsCode: 200, txCode: 200,
+    tx: { ...HOME },
+    after: {},            // what a press changes in the transaction
+    press: 'ok',          // or 409, or 'drop'
     upload: [200, 'Layar sudah diupdate'],  // or 'drop' to cut the connection, 'hold' to never answer
-    screen: 'ok',         // or 'drop'
     lines: [
       [1, 1000, 'INFO', 'SYSTEM', 'ESP32 boot'],
       [2, 3000, 'WARN', 'NEXTION', 'Respons terlambat'],
@@ -59,18 +68,23 @@ const server = http.createServer((q, r) => {
                     button: '', mode: board.mode, uptime: 140, device: { ...DEVICE, ...(board.fs && { fs: board.fs }) },
                     ...board.status });
     }
+    if (url.pathname === '/tx') { r.statusCode = board.txCode; return json(board.tx); }
     r.statusCode = board.logsCode;
     const since = Number(url.searchParams.get('since'));
     const lines = board.lines.filter(l => l[0] >= since).slice(0, 40);
     return json({ boot: board.boot, next: lines.length ? lines.at(-1)[0] + 1 : since, lost: board.lost, lines });
   }
   if (q.headers['x-fullfill'] !== '1') { r.statusCode = 403; return r.end('Ditolak'); }
-  if (url.pathname === '/screen' && board.screen === 'drop') return q.socket.destroy();
+  if (url.pathname === '/tx' && board.press === 'drop') return q.socket.destroy();
   let bytes = 0;
   q.on('data', d => { bytes += d.length; });
   q.on('end', () => {
     board.posts.push({ path: url.pathname, query: Object.fromEntries(url.searchParams), bytes });
-    if (url.pathname === '/screen') { board.mode = url.searchParams.get('name'); return r.end('ok'); }
+    if (url.pathname === '/tx') {
+      if (board.press === 409) { r.statusCode = 409; return r.end('Tidak berlaku'); }
+      board.tx = { ...board.tx, ...board.after };
+      return json(board.tx);
+    }
     if (board.upload === 'hold') return;
     if (board.upload === 'drop') return q.socket.destroy();
     r.statusCode = board.upload[0];
@@ -93,58 +107,72 @@ after(async () => {
 });
 beforeEach(() => { reset(); errors.length = 0; });
 
+
 const pages = [];
 afterEach(async () => {
-  for (const page of pages.splice(0)) {
-    await coverage.add(await page.coverage.stopJSCoverage());
-    }
+  for (const page of pages.splice(0)) await coverage.add(await page.coverage.stopJSCoverage());
 });
 
-async function open(width = 1176, colorScheme = 'dark', { prepare, waitForLog = true } = {}) {
+async function open(width = 1440, colorScheme = 'dark', { prepare, hash = '', waitForLog = true } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 900 }, colorScheme, acceptDownloads: true });
   page.on('pageerror', e => errors.push(e.message));
   if (prepare) await page.addInitScript(prepare);
   await page.coverage.startJSCoverage({ resetOnNavigation: false });
   pages.push(page);
-  await page.goto(base);
-  if (waitForLog) await page.waitForFunction(() => document.querySelectorAll('#lines .line').length > 0);
+  // WSL sometimes reports a network change while the page loads from the local server: load again
+  for (let attempt = 1; ; attempt++) {
+    try { await page.goto(base + hash); break; }
+    catch (e) { if (attempt === 3 || !/ERR_NETWORK_CHANGED/.test(e.message)) throw e; }
+  }
+  if (waitForLog && !hash) await page.waitForFunction(() => document.querySelectorAll('#lines li').length > 0);
   return page;
 }
+const openDevice = (width, scheme, options) => open(width, scheme, { ...options, hash: '#device' });
 const waitText = (page, id, wanted) =>
   page.waitForFunction(([i, w]) => document.getElementById(i).textContent === w, [id, wanted]);
-// Makes the page poll now instead of in two seconds.
+// Makes the page poll now instead of in a second.
 const pollNow = page => page.evaluate(() => poll());
 const text = (page, id) => page.textContent('#' + id);
-const shownLines = page => page.locator('#lines .line:visible').count();
+const state = (n, extra = {}) => ({ ...HOME, state: n, key: KEYS[n], title: 'Tahap ' + n, ...extra });
+const show = async (page, tx) => { board.tx = tx; await pollNow(page); await waitText(page, 'stTitle', tx.title); };
 
-test('the theme follows the system, can be switched and is remembered', async () => {
-  const page = await open(1176, 'light');
+/* ── theme and pages ─────────────────────────────────────────────── */
+
+test('the theme follows the system, is switched by one button and remembered', async () => {
+  const page = await open(1440, 'light');
   assert.equal(await page.getAttribute('html', 'data-theme'), 'light');
-  await page.click('[data-theme-set=dark]');
+  assert.equal(await text(page, 'themeLabel'), 'Dark');
+  assert.equal(await page.getAttribute('#themeIcon', 'href'), '#moon');
+  await page.click('#theme');
+  assert.equal(await text(page, 'themeLabel'), 'Light');
+  assert.equal(await page.getAttribute('#themeIcon', 'href'), '#sun');
   await page.reload();
   assert.equal(await page.getAttribute('html', 'data-theme'), 'dark');
 });
 
-test('device figures are shown', async () => {
-  const page = await open();
-  assert.equal(await text(page, 'ramFree'), '218 KiB');
-  assert.equal(await text(page, 'ramOf'), 'dari 320 KiB heap internal');
-  assert.equal(await text(page, 'appFree'), '2,1 MiB');
-  assert.equal(await text(page, 'fsFree'), '1,5 MiB');
-  assert.equal(await text(page, 'fsOf'), 'dari 1,5 MiB volume');
-  assert.equal(await text(page, 'fsNote'), 'Terpakai: 8 KiB');
-  assert.equal(await text(page, 'soc'), 'ESP32-S3');
-  assert.equal(await text(page, 'cpu'), '240 MHz');
-  assert.equal(await text(page, 'flash'), '16 MiB');
-  assert.equal(await text(page, 'rssi'), '-58 dBm');
-  assert.equal(await page.getAttribute('#ramBar >> xpath=..', 'aria-valuenow'), '68');
+test('a browser that refuses storage still switches themes', async () => {
+  const page = await open(1440, 'dark', {
+    prepare: () => Object.defineProperty(window, 'localStorage', { get() { throw new Error('denied'); } }),
+  });
+  await page.click('#theme');
+  assert.equal(await page.getAttribute('html', 'data-theme'), 'light');
+  assert.deepEqual(errors, []);
 });
 
-test('a data partition that is not mounted shows its size only', async () => {
-  board.fs = { total: 1572864, used: null };
+test('the water page is the first, and the tabs switch to the device page and back', async () => {
   const page = await open();
-  assert.equal(await text(page, 'fsFree'), 'N/A');
-  assert.equal(await text(page, 'fsOf'), 'dari 1,5 MiB partisi');
+  assert.equal(await page.isVisible('#air'), true);
+  assert.equal(await page.isVisible('#device'), false);
+  assert.equal(await page.getAttribute('#tab-air', 'aria-current'), 'page');
+  await page.click('#tab-device');
+  await page.waitForSelector('#device', { state: 'visible' });
+  assert.equal(await page.isVisible('#air'), false);
+  assert.equal(await page.getAttribute('#tab-device', 'aria-current'), 'page');
+  assert.equal(await page.getAttribute('#tab-air', 'aria-current'), null);
+  await page.click('#tab-air');
+  await page.waitForSelector('#air', { state: 'visible' });
+  const direct = await openDevice();
+  assert.equal(await direct.isVisible('#device'), true);
 });
 
 test('every id is used once, so scripts and icons find the right element', async () => {
@@ -152,105 +180,242 @@ test('every id is used once, so scripts and icons find the right element', async
   const repeated = await page.$$eval('[id]', all => all.map(e => e.id).filter((id, i, ids) => ids.indexOf(id) !== i));
   assert.deepEqual(repeated, []);
   assert.equal(await page.$$eval('use', uses => uses.every(u => document.querySelector(u.getAttribute('href'))?.childElementCount > 0)), true);
+  await page.click('#theme');
+  assert.equal(await page.$$eval('use', uses => uses.every(u => document.querySelector(u.getAttribute('href'))?.childElementCount > 0)), true);
 });
 
-test('log messages are shown as text and can be filtered', async () => {
-  const page = await open();
-  assert.equal(await shownLines(page), 3);
-  assert.equal(await page.locator('#lines img').count(), 0);
-  assert.equal(await page.evaluate(() => window.hacked), undefined);
-  assert.match(await page.locator('#lines .line').last().textContent(), /00:01:22ERRORUART<img/);
-  await page.click('button[data-level=WARN]');
-  assert.equal(await shownLines(page), 1);
-  assert.equal(await text(page, 'logcount'), '1 baris · Ring buffer');
-  assert.deepEqual(errors, []);
+/* ── device page ─────────────────────────────────────────────────── */
+
+test('device figures are shown', async () => {
+  const page = await openDevice();
+  await waitText(page, 'heapV', '218 KiB');
+  assert.equal(await text(page, 'heapN'), 'Total 320 KiB / minimum 182 KiB');
+  assert.equal(await text(page, 'appV'), '2,1 MiB');
+  assert.equal(await text(page, 'appN'), 'Firmware 1,1 MiB / partisi 3,2 MiB');
+  assert.equal(await text(page, 'fsV'), '1,5 MiB');
+  assert.equal(await text(page, 'fsN'), 'Kapasitas 1,5 MiB / terpakai 8 KiB');
+  assert.equal(await text(page, 'flashV'), '16 MB');
+  assert.equal(await text(page, 'flashN'), 'Konfigurasi board N16');
+  assert.equal(await text(page, 'soc'), 'ESP32-S3 · 240 MHz');
+  assert.equal(await text(page, 'rssi'), '-58 dBm');
+  assert.equal(await text(page, 'uptime'), '140 s');
+  assert.equal(await text(page, 'model'), 'NX8048P050_011R');
+  assert.equal(await text(page, 'baud'), '9600');
+  assert.equal(await text(page, 'resolution'), '800 × 480');
+  assert.equal(await text(page, 'ip'), '192.168.137.106');
+  assert.equal(await text(page, 'net'), 'Terhubung');
 });
 
-test('only new lines are added, follow keeps the newest in view, a reboot starts over', async () => {
-  const page = await open();
-  for (let n = 4; n <= 100; n++) board.lines.push([n, n * 1000, 'INFO', 'DEMO', 'baris ' + n]);
-  await page.waitForFunction(() => document.querySelectorAll('#lines .line').length === 100);
-  const atEnd = () => page.$eval('#log', l => l.scrollHeight - l.scrollTop - l.clientHeight < 2);
-  assert.equal(await atEnd(), true);
-  await page.click('#follow');
-  assert.equal(await text(page, 'follow'), 'Ikuti: mati');
-  await page.$eval('#log', l => { l.scrollTop = 0; });
-  board.lines.push([101, 101000, 'INFO', 'DEMO', 'terbaru']);
-  await page.waitForFunction(() => document.querySelectorAll('#lines .line').length === 101);
-  assert.equal(await page.$eval('#log', l => l.scrollTop), 0);
-
-  board.boot = 2;
-  board.lines = [[1, 500, 'INFO', 'SYSTEM', 'boot baru']];
-  await page.waitForFunction(() => document.querySelectorAll('#lines .line').length === 1);
+test('a data partition that is not mounted shows its size only', async () => {
+  board.fs = { total: 1572864, used: null };
+  const page = await openDevice();
+  await waitText(page, 'fsV', '1,5 MiB');
+  assert.equal(await text(page, 'fsN'), 'Berisi data lain, tidak disentuh');
 });
 
-test('download saves the lines of the chosen level', async () => {
-  const page = await open();
-  await page.click('button[data-level=ERROR]');
-  const [download] = await Promise.all([page.waitForEvent('download'), page.click('#download')]);
-  assert.match(download.suggestedFilename(), /^fullfill-log-\d{8}-\d{4}\.txt$/);
-  const saved = readFileSync(await download.path(), 'utf8').trim().split('\n');
-  assert.equal(saved.length, 1);
-  assert.match(saved[0], /^00:01:22\tERROR\tUART\t/);
-  await page.waitForTimeout(1100);  // the temporary link is released a second later
-  assert.deepEqual(errors, []);
-});
-
-test('screen buttons and uploads send the console header', async () => {
-  const page = await open();
-  await page.click('[data-screen=quota]');
-  await page.waitForSelector('[data-screen=quota][aria-pressed=true]');
-  assert.equal(await page.isDisabled('.upload[data-kind=firmware]'), true);
-  await page.setInputFiles('#firmware', { name: 'a.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(5000) });
-  await page.click('.upload[data-kind=firmware]');
-  await page.waitForSelector('#foot.ok');
-  assert.equal(await text(page, 'pct'), '100%');
-  const [screen, firmware] = board.posts;
-  assert.equal(screen.query.name, 'quota');
-  assert.deepEqual([firmware.path, firmware.bytes], ['/firmware', 5000]);  // the file itself, no form around it
-});
-
-test('nothing overflows sideways on phone or desktop, in both themes', async () => {
-  for (const width of [360, 390, 768, 1176]) {
-    for (const scheme of ['dark', 'light']) {
-      const page = await open(width, scheme);
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, `${width} ${scheme}`);
-        }
-  }
-});
-
-test('the meters cope with a board that cannot tell everything', async () => {
-  const page = await open();
+test('the page copes with a board that cannot tell everything', async () => {
+  const page = await openDevice();
   board.status = {
-    model: '', online: false, button: 'Ya', uptime: 700,
+    model: '', online: false, uptime: 700,
     device: { ...DEVICE, psramTotal: 8388608, psramFree: 8000000, flashSize: 0, rssi: null, fs: null },
   };
   await pollNow(page);
-  assert.equal(await text(page, 'model'), 'Tidak terdeteksi');
-  assert.equal(await text(page, 'baudnow'), 'cek kabel dan daya');
-  assert.equal(await text(page, 'ssid'), 'Hotspot FullFill-S3');
+  await waitText(page, 'model', 'Tidak terdeteksi');
+  assert.equal(await text(page, 'baud'), '—');
+  assert.equal(await text(page, 'resolution'), '—');
   assert.equal(await text(page, 'net'), 'Mode hotspot');
-  assert.equal(await text(page, 'button'), 'Ya');
   assert.equal(await text(page, 'uptime'), '11 mnt');
-  assert.match(await text(page, 'ramNote'), /· PSRAM 7,6 MiB$/);
-  assert.equal(await text(page, 'flash'), 'N/A');
+  assert.match(await text(page, 'heapN'), /· PSRAM 7,6 MiB$/);
+  assert.equal(await text(page, 'flashV'), 'N/A');
+  assert.equal(await text(page, 'flashN'), 'Ukuran tidak terbaca');
   assert.equal(await text(page, 'rssi'), '—');
-  assert.equal(await text(page, 'fsOf'), 'tidak ada');
+  assert.equal(await text(page, 'fsV'), 'N/A');
+  assert.equal(await text(page, 'fsN'), 'Tanpa partisi data');
+  board.status = { uptime: 7500, device: { ...DEVICE, psramTotal: 8388608, flashSize: 16777216 }, model: 'NX4827T043_011' };
+  await pollNow(page);
+  await waitText(page, 'uptime', '2 j 5 mnt');
+  assert.equal(await text(page, 'flashN'), 'Konfigurasi board N16R8');
+  assert.equal(await text(page, 'resolution'), '480 × 272');
   board.status = { uptime: 7500, device: undefined };
   await pollNow(page);
-  assert.equal(await text(page, 'uptime'), '2 j 5 mnt');
+  assert.equal(await text(page, 'resolution'), '800 × 480');
 });
 
 test('a board that does not answer is shown as unreachable', async () => {
   const page = await open();
   board.statusCode = 500;
   await pollNow(page);
-  assert.equal(await text(page, 'net'), 'Tidak terjangkau');
+  await waitText(page, 'net', 'Tidak terjangkau');
   board.statusCode = 200;
+  board.txCode = 500;
+  await pollNow(page);
+  await pollNow(page);
+  await waitText(page, 'net', 'Tidak terjangkau');
+  board.txCode = 200;
   board.logsCode = 500;  // the log alone failing changes nothing on screen
   await pollNow(page);
-  assert.equal(await text(page, 'net'), 'Terhubung');
-  assert.equal(await shownLines(page), 3);
+  await waitText(page, 'net', 'Terhubung');
+  assert.equal(await page.locator('#lines li').count(), 3);
+  assert.deepEqual(errors, []);
+});
+
+/* ── water page ──────────────────────────────────────────────────── */
+
+test('every state shows its own scene, in both themes, one at a time', async () => {
+  for (const scheme of ['dark', 'light']) {
+    const page = await open(1440, scheme);
+    const seen = new Set();
+    for (let n = 0; n < KEYS.length; n++) {
+      await show(page, state(n));
+      assert.equal(await page.locator('#scene > svg').count(), 1, `${scheme} ${KEYS[n]}`);
+      seen.add(await page.$eval('#scene', e => e.innerHTML));
+    }
+    assert.equal(seen.size, KEYS.length, scheme);   // 13 different drawings
+    await page.click('#theme');
+    const other = await page.$eval('#scene', e => e.innerHTML);
+    assert.equal(seen.has(other), false);            // the scene follows the theme
+  }
+});
+
+test('the steps show what is done, what is next and what is finished', async () => {
+  const page = await open();
+  const marks = () => page.$$eval('#steps li', li => li.map(e => e.dataset.state[0] + e.querySelector('.n').textContent));
+  assert.deepEqual(await marks(), ['t1', 't2', 't3', 't4', 't5', 't6', 't7']);
+  await show(page, state(6, { step: 5 }));
+  assert.deepEqual(await marks(), ['d✓', 'd✓', 'd✓', 'd✓', 'a5', 't6', 't7']);
+  await show(page, state(9, { step: 8 }));
+  assert.deepEqual(await marks(), ['d✓', 'd✓', 'd✓', 'd✓', 'd✓', 'd✓', 'd✓']);
+});
+
+test('the device status follows the readings', async () => {
+  const page = await open();
+  await show(page, state(6, {
+    step: 5, ir: true, payment: 'Settlement', gross: 420, water: 240, pwm: 227, valve: 'MEDIUM', target: 750, channel: 'dingin',
+    title: 'Sedang mengisi', text: 'Jangan pindahkan tumbler.', price: 12500,
+  }));
+  assert.equal(await text(page, 'ir'), 'Terdeteksi');
+  assert.equal(await text(page, 'payment'), 'Settlement');
+  assert.equal(await text(page, 'gross'), '420 g');
+  assert.equal(await text(page, 'waterMl'), '240 ml');
+  assert.equal(await text(page, 'valve'), 'MEDIUM');
+  assert.equal(await page.getAttribute('#valve', 'class'), 'run');
+  assert.equal(await text(page, 'pwm'), 'PWM 227 / 255');
+  assert.equal(await text(page, 'pwmPct'), '89%');
+  assert.equal(await page.$eval('#pwmBar', e => e.style.width), '89%');
+  assert.equal(await page.getAttribute('#pwmBar >> xpath=..', 'aria-valuenow'), '89');
+  assert.equal(await page.getAttribute('[data-profile=MEDIUM]', 'aria-current'), 'true');
+  assert.equal(await page.getAttribute('[data-profile=NORMAL]', 'aria-current'), null);
+  assert.equal(await text(page, 'stText'), 'Jangan pindahkan tumbler.');
+  assert.equal(await text(page, 'price'), 'Rp 12.500');
+  assert.equal(await page.getAttribute('[data-channel=dingin]', 'aria-pressed'), 'true');
+  assert.equal(await page.getAttribute('[data-target="750"]', 'aria-pressed'), 'true');
+  await show(page, state(0, { title: 'Siaga' }));
+  assert.equal(await text(page, 'ir'), 'Kosong');
+  assert.equal(await page.getAttribute('#valve', 'class'), '');
+});
+
+test('choices can be changed only while idle', async () => {
+  const page = await open();
+  assert.equal(await page.isDisabled('[data-channel=panas]'), false);
+  assert.equal(await page.isDisabled('[data-target="500"]'), false);
+  await show(page, state(1, { step: 1 }));
+  assert.equal(await page.isDisabled('[data-channel=panas]'), true);
+  assert.equal(await page.isDisabled('[data-target="500"]'), true);
+});
+
+test('buttons send the console header and show the answer', async () => {
+  const page = await open();
+  board.after = { channel: 'dingin' };
+  await page.click('[data-channel=dingin]');
+  await page.waitForSelector('[data-channel=dingin][aria-pressed=true]');
+  board.after = { target: 500 };
+  await page.click('[data-target="500"]');
+  await page.waitForSelector('[data-target="500"][aria-pressed=true]');
+  board.after = { ...state(1, { step: 1, title: 'Pembayaran QRIS', action: 'Batalkan transaksi', command: 'cancel' }) };
+  assert.equal(await text(page, 'primary'), 'Mulai transaksi');
+  await page.click('#primary');
+  await waitText(page, 'stTitle', 'Pembayaran QRIS');
+  assert.equal(await text(page, 'primary'), 'Batalkan transaksi');
+  assert.deepEqual(board.posts.map(p => p.query), [{ channel: 'dingin' }, { target: '500' }, { cmd: 'start' }]);
+});
+
+test('the footer shows one or two buttons, or none', async () => {
+  const page = await open();
+  await show(page, state(11, { action: 'Lanjutkan pengisian', command: 'resume', alt: 'Akhiri pengisian', altCommand: 'end' }));
+  assert.equal(await page.isVisible('#alt'), true);
+  assert.equal(await text(page, 'alt'), 'Akhiri pengisian');
+  board.after = state(7, { action: '', command: '', alt: '', altCommand: '' });
+  await page.click('#alt');
+  await waitText(page, 'stTitle', 'Tahap 7');
+  assert.equal(await page.isVisible('#primary'), false);
+  assert.equal(await page.isVisible('#alt'), false);
+  assert.deepEqual(board.posts.map(p => p.query), [{ cmd: 'end' }]);
+});
+
+test('a scenario can be tried only where it makes sense', async () => {
+  const page = await open();
+  const enabled = async () => [await page.isEnabled('[data-cmd=expire]'), await page.isEnabled('[data-cmd=fault]')];
+  const expected = n => [n === 1, (n >= 2 && n <= 8) || n === 11];
+  for (let n = 0; n < KEYS.length; n++) {
+    await show(page, state(n));
+    assert.deepEqual(await enabled(), expected(n), KEYS[n]);
+  }
+  await show(page, state(1));
+  board.after = state(10, { title: 'Kedaluwarsa' });
+  await page.click('[data-cmd=expire]');
+  await waitText(page, 'stTitle', 'Kedaluwarsa');
+  assert.deepEqual(board.posts.map(p => p.query), [{ cmd: 'expire' }]);
+});
+
+test('a refused or lost button press changes nothing and breaks nothing', async () => {
+  const page = await open();
+  board.press = 409;
+  await page.click('#primary');
+  await page.waitForTimeout(300);
+  assert.equal(await text(page, 'stTitle'), 'Dispenser siap digunakan');
+  board.press = 'drop';
+  await page.click('[data-channel=panas]');
+  await page.waitForTimeout(300);
+  assert.deepEqual(errors, []);
+});
+
+/* ── log ─────────────────────────────────────────────────────────── */
+
+test('log messages are shown newest first, as text', async () => {
+  const page = await open();
+  assert.equal(await page.locator('#lines li').count(), 3);
+  assert.equal(await page.locator('#lines img').count(), 0);
+  assert.equal(await page.evaluate(() => window.hacked), undefined);
+  const first = await page.locator('#lines li').first().textContent();
+  assert.match(first, /^\d\d:\d\d:\d\d<img src=x onerror="window.hacked=1">UART$/);
+  assert.equal(await page.getAttribute('#lines li:nth-child(2)', 'data-level'), 'WARN');
+  assert.equal(await page.getAttribute('#lines li:nth-child(1)', 'data-level'), 'ERROR');
+  assert.deepEqual(errors, []);
+});
+
+test('only new lines are added, six are shown, a reboot starts over', async () => {
+  const page = await open();
+  for (let n = 4; n <= 100; n++) board.lines.push([n, n * 1000, 'INFO', 'TX', 'baris ' + n]);
+  await page.waitForFunction(() => document.querySelector('#lines li span')?.textContent === 'baris 100');
+  assert.equal(await page.locator('#lines li').count(), 6);
+  board.lines.push([101, 101000, 'INFO', 'TX', 'terbaru']);
+  await page.waitForFunction(() => document.querySelector('#lines li span')?.textContent === 'terbaru');
+
+  board.boot = 2;
+  board.lines = [[1, 500, 'INFO', 'SYSTEM', 'boot baru']];
+  await page.waitForFunction(() => document.querySelectorAll('#lines li').length === 1);
+  assert.equal(await page.locator('#lines time').textContent(), '00:00:00');  // no clock yet: counted from boot
+});
+
+test('download saves what the page holds, in order', async () => {
+  const page = await open();
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click('#download')]);
+  assert.match(download.suggestedFilename(), /^fullfill-log-\d{8}-\d{4}\.txt$/);
+  const saved = readFileSync(await download.path(), 'utf8').trim().split('\n');
+  assert.equal(saved.length, 3);
+  assert.match(saved[0], /^\d\d:\d\d:\d\d\tINFO\tSYSTEM\tESP32 boot$/);
+  assert.match(saved[2], /\tERROR\tUART\t<img/);
+  await page.waitForTimeout(1100);  // the temporary link is released a second later
   assert.deepEqual(errors, []);
 });
 
@@ -258,15 +423,17 @@ test('lost lines are announced and the page keeps a limited number', async () =>
   const page = await open();
   board.lost = 7;
   await pollNow(page);
-  assert.match(await page.textContent('#lines'), /7 baris terlewat/);
+  await page.waitForFunction(() => document.querySelector('#lines').textContent.includes('7 baris terlewat'));
   board.lost = 0;
-  for (let n = 4; n <= 700; n++) board.lines.push([n, n * 1000, 'INFO', 'DEMO', 'baris ' + n]);
-  await page.waitForFunction(() => document.querySelector('#lines').lastChild?.textContent.endsWith('baris 700'), null, { timeout: 20000 });
-  assert.equal(await page.locator('#lines .line').count(), 500);
-  await page.click('#follow');
-  await page.click('#follow');
-  assert.equal(await text(page, 'follow'), 'Ikuti: aktif');
+  for (let n = 4; n <= 700; n++) board.lines.push([n, n * 1000, 'INFO', 'TX', 'baris ' + n]);
+  await page.waitForFunction(() => document.querySelector('#lines li span')?.textContent === 'baris 700', null, { timeout: 30000 });
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click('#download')]);
+  const saved = readFileSync(await download.path(), 'utf8').trim().split('\n');
+  assert.equal(saved.length, 500);
+  assert.match(saved.at(-1), /baris 700$/);
 });
+
+/* ── polling ─────────────────────────────────────────────────────── */
 
 test('a hidden tab stops asking and resumes when shown', async () => {
   const page = await open();
@@ -286,40 +453,58 @@ test('a hidden tab stops asking and resumes when shown', async () => {
   assert.ok(asked > 0);
 });
 
-test('a screen button survives a dropped connection', async () => {
-  const page = await open();
-  board.screen = 'drop';
-  await page.click('[data-screen=fill]');
-  await page.waitForTimeout(300);
-  assert.deepEqual(errors, []);
+test('the device page asks for the status only, the water page for the transaction too', async () => {
+  const device = await openDevice();
+  await waitText(device, 'soc', 'ESP32-S3 · 240 MHz');
+  const paths = [];
+  device.on('request', q => paths.push(new URL(q.url()).pathname));
+  await device.waitForTimeout(2600);
+  assert.ok(paths.includes('/status'));
+  assert.equal(paths.includes('/tx'), false);
+  assert.equal(paths.includes('/logs'), false);
+  await device.click('#tab-air');
+  await device.waitForTimeout(1500);
+  assert.ok(paths.includes('/tx'));
 });
+
+/* ── updates ─────────────────────────────────────────────────────── */
 
 const tft = { name: 'screen.tft', mimeType: 'application/octet-stream', buffer: Buffer.alloc(3000) };
 
-test('a display file is sent at the chosen speed', async () => {
-  const page = await open();
-  await page.selectOption('#baud', '115200');
+test('a firmware file is sent as itself, with the console header', async () => {
+  const page = await openDevice();
+  assert.equal(await page.isDisabled('.upload[data-kind=firmware]'), true);
+  await page.setInputFiles('#firmware', { name: 'a.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(5000) });
+  assert.match(await page.textContent('label[for=firmware]'), /a\.bin \(0\.00 MB\)/);
+  await page.click('.upload[data-kind=firmware]');
+  await page.waitForSelector('#foot.ok');
+  assert.equal(await text(page, 'pct'), '100%');
+  assert.deepEqual(board.posts.map(p => [p.path, p.bytes]), [['/firmware', 5000]]);  // no form around it
+});
+
+test('a display file is sent at the board default speed', async () => {
+  const page = await openDevice();
   await page.setInputFiles('#tft', tft);
   await page.click('.upload[data-kind=tft]');
   await page.waitForSelector('#foot.ok');
-  assert.deepEqual(board.posts[0], { path: '/tft', query: { baud: '115200' }, bytes: 3000 });
+  assert.deepEqual(board.posts[0], { path: '/tft', query: {}, bytes: 3000 });
 });
 
 test('a failed upload says why', async () => {
-  const page = await open();
+  const page = await openDevice();
   const answers = [[[500, 'Gagal: layar diam'], 'Gagal: layar diam'], [[502, ''], 'Gagal (502)'], ['drop', 'Koneksi putus saat upload.']];
   for (const [answer, message] of answers) {
     board.upload = answer;
     await page.setInputFiles('#tft', tft);
     await page.click('.upload[data-kind=tft]');
     await waitText(page, 'msg', message);
-    assert.equal(await page.getAttribute('#foot', 'class'), 'foot bad');
+    assert.equal(await page.getAttribute('#foot', 'class'), 'note bad');
     assert.equal(await page.isDisabled('.upload[data-kind=tft]'), false);
   }
 });
 
 test('the wrong kind of file is not sent', async () => {
-  const page = await open();
+  const page = await openDevice();
   await page.setInputFiles('#firmware', tft);
   await page.click('.upload[data-kind=firmware]');
   assert.equal(await text(page, 'msg'), 'Jenis file tidak cocok.');
@@ -330,13 +515,13 @@ test('the wrong kind of file is not sent', async () => {
 });
 
 test('during an upload the page is locked and warns before closing', async () => {
-  const page = await open();
+  const page = await openDevice();
   const blocked = () => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
   assert.equal(await blocked(), false);
   board.upload = 'hold';
   await page.setInputFiles('#tft', tft);
   await page.click('.upload[data-kind=tft]');
-  assert.equal(await page.isDisabled('[data-screen=quota]'), true);
+  assert.equal(await page.isDisabled('[data-channel=panas]'), true);
   assert.equal(await blocked(), true);
   await page.waitForTimeout(500);  // let a request that is already out finish
   let asked = 0;
@@ -349,13 +534,18 @@ test('during an upload the page is locked and warns before closing', async () =>
   assert.equal(board.posts.length, 1);
 });
 
-test('a browser that refuses storage still switches themes', async () => {
-  const page = await open(1176, 'dark', {
-    prepare: () => Object.defineProperty(window, 'localStorage', { get() { throw new Error('denied'); } }),
-  });
-  await page.click('[data-theme-set=light]');
-  assert.equal(await page.getAttribute('html', 'data-theme'), 'light');
-  assert.deepEqual(errors, []);
+/* ── layout, build ───────────────────────────────────────────────── */
+
+test('nothing overflows sideways on phone or desktop, in both themes', async () => {
+  for (const width of [360, 390, 768, 1100, 1440]) {
+    for (const scheme of ['dark', 'light']) {
+      for (const hash of ['', '#device']) {
+        const page = await open(width, scheme, { hash });
+        await page.waitForTimeout(250);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, `${width} ${scheme} ${hash}`);
+      }
+    }
+  }
 });
 
 test('the header the board serves is this page, gzipped', () => {
