@@ -124,25 +124,42 @@ func TestWrongKeysAreRateLimited(t *testing.T) {
 	}
 }
 
-func TestProxyAddressIsUsedForTheLimit(t *testing.T) {
+func (r *rig) viaProxy(key string, hdr ...string) int {
+	req := httptest.NewRequest("POST", "/v1/orders", nil)
+	req.RemoteAddr = "127.0.0.1:5000"
+	req.Header.Set("X-Device-Key", key)
+	for i := 0; i+1 < len(hdr); i += 2 {
+		req.Header.Set(hdr[i], hdr[i+1])
+	}
+	w := httptest.NewRecorder()
+	r.h.ServeHTTP(w, req)
+	return w.Code
+}
+
+func TestLimitUsesWhatTheProxyWrote(t *testing.T) {
 	r := newRig(t, false)
-	call := func(key, ip string) int {
-		req := httptest.NewRequest("POST", "/v1/orders", nil)
-		req.RemoteAddr = "127.0.0.1:5000"
-		req.Header.Set("X-Device-Key", key)
-		req.Header.Set("X-Forwarded-For", ip+", 10.0.0.1")
-		w := httptest.NewRecorder()
-		r.h.ServeHTTP(w, req)
-		return w.Code
-	}
+	// Cloudflare: CF-Connecting-IP is the client, whatever X-Forwarded-For starts with.
 	for i := 0; i < 10; i++ {
-		call("wrong", "198.51.100.7")
+		r.viaProxy("wrong", "CF-Connecting-IP", "198.51.100.7", "X-Forwarded-For", "203.0.113."+string(rune('1'+i)))
 	}
-	if call(key1, "198.51.100.7") != 429 {
-		t.Fatal("the real client behind the proxy must be blocked")
+	if r.viaProxy(key1, "CF-Connecting-IP", "198.51.100.7") != 429 {
+		t.Fatal("the real client behind the proxy must be blocked, however it spoofs X-Forwarded-For")
 	}
-	if call(key1, "198.51.100.8") != 201 {
+	if r.viaProxy(key1, "CF-Connecting-IP", "198.51.100.8") != 201 {
 		t.Fatal("other clients must not be blocked with it")
+	}
+}
+
+func TestLimitFallsBackToTheLastForwardedAddress(t *testing.T) {
+	r := newRig(t, false)
+	for i := 0; i < 10; i++ { // the caller invents the first entry; the proxy appended the last
+		r.viaProxy("wrong", "X-Forwarded-For", "10.9.9."+string(rune('1'+i))+", 198.51.100.50")
+	}
+	if r.viaProxy(key1, "X-Forwarded-For", "10.1.1.1, 198.51.100.50") != 429 {
+		t.Fatal("the proxy's own entry must be what is counted")
+	}
+	if r.viaProxy(key1, "X-Forwarded-For", "garbage") != 201 || r.viaProxy(key1, "CF-Connecting-IP", "not-an-ip") != 201 {
+		t.Fatal("unparseable headers fall back to the socket address, which is not blocked here")
 	}
 }
 
@@ -151,7 +168,10 @@ func TestHTTPSOnly(t *testing.T) {
 	if code, body := r.call("POST", "/v1/orders", key1, "", "X-Forwarded-Proto", "http"); code != 403 || body["error"] != "https_only" {
 		t.Fatalf("%d %v", code, body)
 	}
-	if code, _ := r.call("POST", "/v1/orders", key1, "", "X-Forwarded-Proto", "https"); code != 201 {
+	if code, body := r.call("POST", "/v1/orders", key1, "", "CF-Visitor", `{"scheme":"http"}`); code != 403 || body["error"] != "https_only" {
+		t.Fatalf("Cloudflare's own header must count too: %d %v", code, body)
+	}
+	if code, _ := r.call("POST", "/v1/orders", key1, "", "X-Forwarded-Proto", "https", "CF-Visitor", `{"scheme":"https"}`); code != 201 {
 		t.Fatalf("got %d", code)
 	}
 }

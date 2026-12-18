@@ -3,7 +3,7 @@
 # It is itself an asset of every release, so the first time you only need to download this file.
 #
 #   sudo ./update.sh            the newest backend release
-#   sudo ./update.sh 0.1.4      a specific version
+#   sudo ./update.sh 0.1.5      a specific version
 #
 # First time it also installs the systemd service and makes /etc/fullfill-backend.env from the
 # example, then stops so you can fill in the keys. Run it again and the service starts.

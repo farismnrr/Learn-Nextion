@@ -82,7 +82,7 @@ func (s *server) wrap(next http.Handler) http.Handler {
 			}
 			s.Log.Info("request", "method", r.Method, "path", r.URL.Path, "status", sw.code, "ms", s.Now().Sub(start).Milliseconds())
 		}()
-		if s.RequireHTTPS && r.URL.Path != "/healthz" && r.Header.Get("X-Forwarded-Proto") == "http" {
+		if s.RequireHTTPS && r.URL.Path != "/healthz" && plainHTTP(r) {
 			fail(sw, http.StatusForbidden, "https_only", "use https")
 			return
 		}
@@ -120,16 +120,31 @@ func (s *server) device(next func(http.ResponseWriter, *http.Request, string)) h
 	}
 }
 
-// clientIP trusts X-Forwarded-For only from a proxy on this machine (Caddy or nginx).
+// plainHTTP is true when the request came in over http before the proxy. Cloudflare says so in
+// CF-Visitor, other proxies in X-Forwarded-Proto.
+func plainHTTP(r *http.Request) bool {
+	return r.Header.Get("X-Forwarded-Proto") == "http" || strings.Contains(r.Header.Get("CF-Visitor"), `"scheme":"http"`)
+}
+
+// clientIP is the address the rate limit is counted on. Headers are believed only when the
+// request comes from a proxy on this machine (Caddy or cloudflared), and then only the
+// parts the proxy itself wrote: Cloudflare's CF-Connecting-IP, or the LAST X-Forwarded-For
+// entry (the one the nearest proxy appended). The first entry is whatever the caller sent,
+// so trusting it would let anyone dodge the limit by changing it.
 func clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
 	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); net.ParseIP(cf) != nil {
+			return cf
+		}
 		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			first, _, _ := strings.Cut(xff, ",")
-			return strings.TrimSpace(first)
+			last := strings.TrimSpace(xff[strings.LastIndex(xff, ",")+1:])
+			if net.ParseIP(last) != nil {
+				return last
+			}
 		}
 	}
 	return host
