@@ -23,9 +23,11 @@ struct Reply {
 
 class Http {
 public:
-  virtual ~Http() = default;
   // `path` is the part after the host, such as "/v1/orders"; the body is JSON or null.
   virtual Reply send(const char *method, const char *path, const char *body) = 0;
+
+protected:
+  ~Http() = default;  // never deleted through the interface
 };
 
 // The small JSON the server answers with: the value of a top-level key as text (strings are

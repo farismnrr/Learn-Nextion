@@ -29,7 +29,6 @@ class Payer {
 public:
   enum class Phase : uint8_t { Idle, Connecting, Waiting, Paid, Expired, Failed };
   enum class Claim : uint8_t { None, Pending, Granted, Refused };
-  virtual ~Payer() = default;
   virtual void begin() = 0;           // a customer started: make a QR to pay
   virtual Phase phase() = 0;
   virtual int secondsLeft() = 0;      // until the QR can no longer be paid
@@ -40,6 +39,9 @@ public:
   virtual void claim() = 0;           // about to pour: use the payment, once
   virtual Claim claimState() = 0;
   virtual const char *failure() = 0;  // why the phase is Failed, short
+
+protected:
+  ~Payer() = default;  // never deleted through the interface
 };
 
 // What the display and the console show at this moment. The Nextion screens are laid out from
