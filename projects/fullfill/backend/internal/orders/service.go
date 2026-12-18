@@ -18,6 +18,9 @@ var (
 	ErrNotFound       = errors.New("order not found")
 	ErrNotPaid        = errors.New("order is not paid")
 	ErrAlreadyClaimed = errors.New("order was already claimed")
+	ErrNotClaimed     = errors.New("order is not claimed")
+	ErrBadResult      = errors.New("result must be completed or interrupted")
+	ErrAlreadyEnded   = errors.New("order already ended another way")
 	ErrCannotCancel   = errors.New("order is already paid")
 	ErrAmountMismatch = errors.New("paid amount does not match the order")
 )
@@ -263,4 +266,37 @@ func (s *Service) Claim(id, key string) (o Order, replayed bool, err error) {
 		s.log.Info("order claim replayed", "order", id)
 	}
 	return o, replayed, result
+}
+
+// Finish records how a claimed fill ended, as the dispenser reports it: "completed" when the water
+// ran and the customer took the tumbler, "interrupted" when something stopped it (a fault, a power
+// cut found at the next boot). A claimed order that is never finished is what an operator looks at.
+// Saying the same thing twice is harmless; saying something else afterwards is refused.
+func (s *Service) Finish(id, result string) (Order, error) {
+	if result != "completed" && result != "interrupted" {
+		return Order{}, ErrBadResult
+	}
+	var refused error
+	now := s.now()
+	o, err := s.store.Update(id, func(o *Order) bool {
+		switch {
+		case o.Status != Claimed:
+			refused = ErrNotClaimed
+		case !o.FinishedAt.IsZero() && o.Result != result:
+			refused = ErrAlreadyEnded
+		case !o.FinishedAt.IsZero():
+			// the same report again
+		default:
+			o.FinishedAt, o.Result = now, result
+			return true
+		}
+		return false
+	})
+	if err != nil {
+		return o, err
+	}
+	if refused == nil {
+		s.log.Info("order finished", "order", id, "result", result)
+	}
+	return o, refused
 }

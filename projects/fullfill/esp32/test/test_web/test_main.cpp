@@ -210,6 +210,7 @@ struct WebPayer : txsim::Payer {
   void cancel() override {}
   void claim() override {}
   Claim claimState() override { return Claim::None; }
+  void finish(bool) override {}
   const char *failure() override { return ""; }
 };
 

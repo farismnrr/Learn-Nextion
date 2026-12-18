@@ -286,6 +286,8 @@ struct FakePayer : txsim::Payer {
   void cancel() override { cancelled++; }
   void claim() override { claims++; }
   Claim claimState() override { return claim_; }
+  int finished = 0, completed = 0;
+  void finish(bool done) override { finished++; completed += done; }
   const char *failure() override { return why; }
 };
 
@@ -434,6 +436,50 @@ void test_cancelling_expiring_or_faulting_tells_the_server() {
   }
 }
 
+void test_a_used_payment_is_reported_finished_when_the_fill_ends() {
+  Machine m = make();
+  FakePayer payer;
+  payAndGetReady(m, payer);
+  run(m, 10000);  // the touch step is over, the claim is asked once
+  payer.claim_ = txsim::Payer::Claim::Granted;
+  run(m, 200);
+  TEST_ASSERT_EQUAL(State::Dispensing, m.state());
+  TEST_ASSERT_EQUAL(0, payer.finished);  // not yet: the water is still running
+  for (int i = 0; i < 400 && m.state() != State::Home; i++) run(m, 100);
+  TEST_ASSERT_EQUAL(State::Home, m.state());
+  TEST_ASSERT_EQUAL(1, payer.finished);
+  TEST_ASSERT_EQUAL(1, payer.completed);  // it got as far as taking the tumbler
+}
+
+void test_a_fill_that_stopped_is_reported_interrupted() {
+  Machine m = make();
+  FakePayer payer;
+  payAndGetReady(m, payer);
+  run(m, 10000);
+  payer.claim_ = txsim::Payer::Claim::Granted;
+  run(m, 200);
+  TEST_ASSERT_EQUAL(State::Dispensing, m.state());
+  TEST_ASSERT_TRUE(say(m, "fault"));
+  run(m, 3000);
+  TEST_ASSERT_EQUAL(State::DeviceError, m.state());
+  TEST_ASSERT_EQUAL(0, payer.finished);  // the fault screen is still up
+  TEST_ASSERT_TRUE(say(m, "end"));
+  run(m, 3000);
+  TEST_ASSERT_EQUAL(1, payer.finished);
+  TEST_ASSERT_EQUAL(0, payer.completed);
+}
+
+void test_nothing_is_reported_when_no_payment_was_used() {
+  Machine m = make();
+  FakePayer payer;
+  m.attach(&payer);
+  say(m, "start");
+  payer.phase_ = txsim::Payer::Phase::Waiting;
+  say(m, "cancel");
+  run(m, 3000);
+  TEST_ASSERT_EQUAL(0, payer.finished);
+}
+
 void test_a_waiting_qr_changes_nothing_by_itself() {
   Machine m = make();
   FakePayer payer;
@@ -470,6 +516,9 @@ int main() {
   RUN_TEST(test_an_expired_qr_ends_the_payment_and_a_failure_is_shown);
   RUN_TEST(test_a_server_that_never_connects_is_given_up_on);
   RUN_TEST(test_cancelling_expiring_or_faulting_tells_the_server);
+  RUN_TEST(test_a_used_payment_is_reported_finished_when_the_fill_ends);
+  RUN_TEST(test_a_fill_that_stopped_is_reported_interrupted);
+  RUN_TEST(test_nothing_is_reported_when_no_payment_was_used);
   RUN_TEST(test_a_waiting_qr_changes_nothing_by_itself);
   return UNITY_END();
 }

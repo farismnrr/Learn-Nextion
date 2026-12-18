@@ -13,6 +13,8 @@ constexpr uint32_t RETRY_MS = 1500;
 constexpr int CREATE_TRIES = 4;
 constexpr uint32_t GRACE_MS = 10000;  // past the QR's time the server may still report a payment made in its last second
 constexpr int MISSES_BEFORE_WARNING = 3;
+constexpr int RECOVER_TRIES = 24, FINISH_TRIES = 6;
+constexpr uint32_t RECOVER_RETRY_MS = 10000, FINISH_RETRY_MS = 3000;
 constexpr size_t MAX_URL = 255;  // longer than any address Midtrans gives: not worth keeping
 
 bool isEnd(uint32_t now, uint32_t at) { return static_cast<int32_t>(now - at) >= 0; }
@@ -131,6 +133,7 @@ void Client::claim() {
   claiming_ = wantClaim_ = true;
   claim_ = Claim::Pending;
   newKey_(claimKey_, sizeof(claimKey_));
+  claimSaved_ = false;
   nextAt_ = 0;
 }
 
@@ -149,6 +152,11 @@ const char *Client::failure() {
 Client::Job Client::pick(uint32_t now, std::string &id, uint32_t &generation) {
   std::lock_guard<std::mutex> g(lock_);
   generation = generation_;
+  if (recovering_ && isEnd(now, recoverAt_)) return Job::Recover;
+  if (wantFinish_ && isEnd(now, finishAt_)) {
+    id = claimedId_;
+    return Job::Finish;
+  }
   if (wantCancel_ && isEnd(now, cancelAt_)) {
     id = orphan_;
     return Job::Orphan;
@@ -170,6 +178,8 @@ bool Client::step() {
   std::string id;
   uint32_t generation = 0;
   switch (pick(now, id, generation)) {
+    case Job::Recover: recover(now); return true;
+    case Job::Finish: finishOrder(now); return true;
     case Job::Create: create(generation, now); return true;
     case Job::Poll: poll(id, generation, now); return true;
     case Job::Claim: claimOrder(id, generation, now); return true;
@@ -239,62 +249,196 @@ void Client::create(uint32_t generation, uint32_t now) {
     }
   }
   if (stale) return void(cancelOrder(id, "ditinggalkan"));
+  remember(id, "", Record::Open);
   note(0, "QR pembayaran siap: order " + id + ", Rp " + amount);
 }
 
 void Client::poll(const std::string &id, uint32_t generation, uint32_t now) {
   const Reply r = http_.send("GET", ("/v1/orders/" + id).c_str(), nullptr, nullptr);
   std::string state, left;
-  std::lock_guard<std::mutex> g(lock_);
-  if (generation != generation_) return;
-  nextAt_ = now + POLL_MS;
-  if (r.status == 404 || r.status == 401) {
-    phase_ = Phase::Failed;
-    snprintf(failure_, sizeof(failure_), "Order pembayaran hilang di server");
-    return;
-  }
-  if (r.status != 200 || !jsonField(r.body, "status", state)) {
-    if (++misses_ == MISSES_BEFORE_WARNING) note(1, "Server pembayaran belum menjawab, terus mencoba");
-    if (isEnd(now, expiresAt_ + GRACE_MS)) {  // the server cannot be reached and the QR has run out anyway
-      phase_ = Phase::Expired;
-      note(1, "QR kedaluwarsa tanpa kabar dari server: order " + id_);
+  bool ended = false;  // the order is over for good: nothing left to tidy up after a power cut
+  {
+    std::lock_guard<std::mutex> g(lock_);
+    if (generation != generation_) return;
+    nextAt_ = now + POLL_MS;
+    if (r.status == 404 || r.status == 401) {
+      phase_ = Phase::Failed;
+      snprintf(failure_, sizeof(failure_), "Order pembayaran hilang di server");
+      ended = true;
+    } else if (r.status != 200 || !jsonField(r.body, "status", state)) {
+      if (++misses_ == MISSES_BEFORE_WARNING) note(1, "Server pembayaran belum menjawab, terus mencoba");
+      if (isEnd(now, expiresAt_ + GRACE_MS)) {  // the server cannot be reached and the QR has run out anyway
+        phase_ = Phase::Expired;
+        note(1, "QR kedaluwarsa tanpa kabar dari server: order " + id_);
+      }
+      return;
+    } else {
+      misses_ = 0;
+      if (state == "paid") {
+        phase_ = Phase::Paid;
+        note(0, "Pembayaran diterima: order " + id_);
+      } else if (state == "expired" || state == "canceled") {
+        phase_ = Phase::Expired;
+        ended = true;
+      } else if (state == "failed" || state == "refunded") {
+        phase_ = Phase::Failed;
+        snprintf(failure_, sizeof(failure_), "Pembayaran ditolak");
+        ended = true;
+      } else if (jsonField(r.body, "expires_in", left)) {
+        expiresAt_ = now + static_cast<uint32_t>(atoi(left.c_str())) * 1000;  // follow the server's clock
+      }
     }
-    return;
   }
-  misses_ = 0;
-  if (state == "paid") {
-    phase_ = Phase::Paid;
-    note(0, "Pembayaran diterima: order " + id_);
-  } else if (state == "expired" || state == "canceled") {
-    phase_ = Phase::Expired;
-  } else if (state == "failed" || state == "refunded") {
-    phase_ = Phase::Failed;
-    snprintf(failure_, sizeof(failure_), "Pembayaran ditolak");
-  } else if (jsonField(r.body, "expires_in", left)) {
-    expiresAt_ = now + static_cast<uint32_t>(atoi(left.c_str())) * 1000;  // follow the server's clock
-  }
+  if (ended) forget(id);
 }
 
 void Client::claimOrder(const std::string &id, uint32_t generation, uint32_t now) {
   std::string key;
+  bool save;
   {
     std::lock_guard<std::mutex> g(lock_);
     key = claimKey_;
+    save = !claimSaved_;
+    claimSaved_ = true;
   }
+  if (save) remember(id, key.c_str(), Record::Claiming);  // before the claim goes out: a power cut leaves its key behind
   const Reply r = http_.send("POST", ("/v1/orders/" + id + "/claim").c_str(), nullptr, key.c_str());
-  std::lock_guard<std::mutex> g(lock_);
-  if (generation != generation_) return;
-  if (r.status == 200) {
-    claim_ = Claim::Granted;
-    wantClaim_ = false;
-    note(0, "Pembayaran dipakai: order " + id);
-  } else if (r.status >= 400 && r.status < 500 && r.status != 429) {  // not paid, or already used
-    claim_ = Claim::Refused;
-    wantClaim_ = false;
-    note(2, "Pembayaran tidak dapat dipakai (" + std::to_string(r.status) + "): order " + id);
-  } else {
-    nextAt_ = now + 1000;  // no answer: ask again; the machine gives up after its own time
+  bool granted = false, refused = false;
+  {
+    std::lock_guard<std::mutex> g(lock_);
+    if (generation != generation_) return;
+    if (r.status == 200) {
+      claim_ = Claim::Granted;
+      wantClaim_ = false;
+      claimedId_ = id;
+      granted = true;
+      note(0, "Pembayaran dipakai: order " + id);
+    } else if (r.status >= 400 && r.status < 500 && r.status != 429) {  // not paid, or already used
+      claim_ = Claim::Refused;
+      wantClaim_ = false;
+      refused = true;
+      note(2, "Pembayaran tidak dapat dipakai (" + std::to_string(r.status) + "): order " + id);
+    } else {
+      nextAt_ = now + 1000;  // no answer: ask again with the same key; the machine gives up after its own time
+    }
   }
+  if (granted) remember(id, key.c_str(), Record::Claimed);
+  if (refused) forget(id);
+}
+
+// ── across power cuts ────────────────────────────────────────────────────────
+
+void Client::remember(const std::string &id, const char *key, uint8_t stage) {
+  if (!ledger_) return;
+  {
+    std::lock_guard<std::mutex> g(lock_);
+    if (wantFinish_ && id != claimedId_) return;  // the last fill is still to be reported: its record stays
+    ledgerId_ = id;
+  }
+  Record r;
+  snprintf(r.id, sizeof(r.id), "%s", id.c_str());
+  snprintf(r.key, sizeof(r.key), "%s", key);
+  r.stage = stage;
+  ledger_->save(r);
+}
+
+void Client::forget(const std::string &id) {
+  if (!ledger_) return;
+  {
+    std::lock_guard<std::mutex> g(lock_);
+    if (ledgerId_ != id) return;
+    ledgerId_.clear();
+  }
+  ledger_->clear();
+}
+
+void Client::useLedger(Ledger *ledger) {
+  ledger_ = ledger;
+  Record found;
+  if (!ledger_ || !ledger_->load(found) || found.stage == Record::None || !*found.id) return;
+  left_ = found;
+  recovering_ = true;
+  ledgerId_ = found.id;
+}
+
+// The last boot left an order behind (the power went, or the board reset, between two steps of a
+// payment). Tidy it up before anything else, and say so in the log, where an operator can see it.
+void Client::recover(uint32_t now) {
+  const std::string id = left_.id;
+  const char *path = left_.stage == Record::Open ? "/cancel" : left_.stage == Record::Claiming ? "/claim" : "/finish";
+  const std::string body = left_.stage == Record::Claimed ? "{\"result\":\"interrupted\"}" : "";
+  const Reply r = http_.send("POST", ("/v1/orders/" + id + path).c_str(), body.empty() ? nullptr : body.c_str(),
+                             left_.stage == Record::Claiming ? left_.key : nullptr);
+  const bool answered = r.status >= 0 && r.status != 429 && r.status < 500;
+  if (!answered) {
+    std::lock_guard<std::mutex> g(lock_);
+    recoverAt_ = now + RECOVER_RETRY_MS;
+    if (++recoverTries_ >= RECOVER_TRIES) {  // still there at the next boot
+      recovering_ = false;
+      note(2, "Sisa order dari boot sebelumnya belum bisa dibereskan: " + id);
+    }
+    return;
+  }
+  switch (left_.stage) {
+    case Record::Open:
+      if (r.status == 200) note(1, "Order dari boot sebelumnya dibatalkan: " + id);
+      else if (r.status == 409) note(2, "PERLU REFUND: order " + id + " sudah dibayar tetapi mesin restart sebelum dipakai");
+      else note(1, "Order dari boot sebelumnya tidak dikenal server: " + id);
+      break;
+    case Record::Claiming:
+      if (r.status == 200) {  // our claim had gone through: the payment is used, the water never ran
+        note(2, "PERLU REFUND: order " + id + " sudah dipakai tetapi mesin restart sebelum menuang");
+        http_.send("POST", ("/v1/orders/" + id + "/finish").c_str(), "{\"result\":\"interrupted\"}", nullptr);
+      } else {
+        note(1, "Order dari boot sebelumnya tidak sempat dipakai: " + id);
+      }
+      break;
+    default:
+      note(2, "PERLU DICEK: order " + id + " terputus saat menuang (mesin restart)");
+  }
+  {
+    std::lock_guard<std::mutex> g(lock_);
+    recovering_ = false;
+  }
+  forget(id);
+}
+
+// The fill is over: tell the server how it ended. Called by the transaction when it goes back to
+// the start, for a payment that was used up.
+void Client::finish(bool completed) {
+  std::lock_guard<std::mutex> g(lock_);
+  if (claimedId_.empty()) return;
+  wantFinish_ = true;
+  finishResult_ = completed ? "completed" : "interrupted";
+  finishTries_ = 0;
+  finishAt_ = 0;
+}
+
+void Client::finishOrder(uint32_t now) {
+  std::string id, body;
+  {
+    std::lock_guard<std::mutex> g(lock_);
+    id = claimedId_;
+    body = "{\"result\":\"" + finishResult_ + "\"}";
+  }
+  const Reply r = http_.send("POST", ("/v1/orders/" + id + "/finish").c_str(), body.c_str(), nullptr);
+  const bool answered = r.status >= 0 && r.status != 429 && r.status < 500;
+  bool done = answered;
+  {
+    std::lock_guard<std::mutex> g(lock_);
+    if (!answered) {
+      finishAt_ = now + FINISH_RETRY_MS;
+      if (++finishTries_ >= FINISH_TRIES) {  // the ledger still holds it: the next boot reports it
+        wantFinish_ = false;
+        note(2, "Hasil pengisian belum terkirim ke server: order " + id);
+      }
+    } else {
+      wantFinish_ = false;
+      claimedId_.clear();
+      if (r.status != 200) note(1, "Server menolak laporan hasil pengisian (" + std::to_string(r.status) + "): order " + id);
+    }
+  }
+  if (done) forget(id);
 }
 
 void Client::cancelOrder(const std::string &id, const char *why) {

@@ -103,6 +103,11 @@ void Machine::enter(State next, uint32_t now) {
   if (info.step >= 0) step_ = info.step;
   if (next == State::WeighInitial) tumbler_ = true;
   claiming_ = false;
+  if (next == State::Remove) reachedRemove_ = true;
+  if (next == State::Reset && payer_ && claimedOrder_) {  // a used payment gets its ending on the server
+    payer_->finish(reachedRemove_);
+    claimedOrder_ = reachedRemove_ = false;
+  }
   if (next == State::Home || next == State::Payment || next == State::Reset || next == State::Expired) {
     tumbler_ = false;
     water_ = 0;
@@ -158,7 +163,7 @@ bool Machine::claimed(uint32_t now) {
     entered_ = now;  // the wait for the answer has its own clock
   }
   switch (payer_->claimState()) {
-    case Payer::Claim::Granted: return true;
+    case Payer::Claim::Granted: claimedOrder_ = true; return true;
     case Payer::Claim::Refused: fault("Pembayaran tidak dapat dipakai", now); return false;
     default:
       if (now - entered_ >= CLAIM_MS) fault("Server pembayaran tidak menjawab", now);

@@ -39,6 +39,7 @@ public:
   virtual void cancel() = 0;          // the customer gave up or it is over; a paid order is left for a refund
   virtual void claim() = 0;           // about to pour: use the payment, once
   virtual Claim claimState() = 0;
+  virtual void finish(bool completed) = 0;  // the fill is over: tell the server whether the water ran and was taken
   virtual const char *failure() = 0;  // why the phase is Failed, short
 
 protected:
@@ -94,6 +95,7 @@ private:
   uint32_t entered_ = 0, last_ = 0;
   Payer *payer_ = nullptr;
   bool claiming_ = false;
+  bool claimedOrder_ = false, reachedRemove_ = false;  // a payment was used up; the fill got as far as taking the tumbler
   char why_[40] = "";          // what went wrong, shown on the device-error screen
 };
 

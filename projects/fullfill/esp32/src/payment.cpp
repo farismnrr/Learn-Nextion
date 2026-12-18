@@ -5,6 +5,7 @@
 #ifdef ARDUINO_ARCH_ESP32
 #include <HTTPClient.h>
 #include <NetworkClientSecure.h>
+#include <Preferences.h>
 
 #include "logger.h"
 #include "payclient.h"
@@ -46,6 +47,37 @@ private:
   HTTPClient http_;
 };
 
+// What the board remembers about the order in flight, in the flash (NVS), so a power cut between two
+// steps of a payment is found and tidied up at the next boot. A handful of writes per customer, far
+// below what the flash lasts for.
+class NvsLedger : public pay::Ledger {
+public:
+  bool load(pay::Record &out) override {
+    Preferences prefs;
+    if (!prefs.begin("pay", true)) return false;
+    pay::Record r;
+    const bool ok = prefs.getBytesLength("order") == sizeof(r) && prefs.getBytes("order", &r, sizeof(r)) == sizeof(r);
+    prefs.end();
+    if (!ok) return false;
+    r.id[sizeof(r.id) - 1] = r.key[sizeof(r.key) - 1] = 0;  // never trust flash to be terminated
+    out = r;
+    return true;
+  }
+  void save(const pay::Record &r) override {
+    Preferences prefs;
+    if (!prefs.begin("pay", false)) return;
+    prefs.putBytes("order", &r, sizeof(r));
+    prefs.end();
+  }
+  void clear() override {
+    Preferences prefs;
+    if (!prefs.begin("pay", false)) return;
+    prefs.remove("order");
+    prefs.end();
+  }
+};
+
+NvsLedger nvsLedger;
 EspHttp espHttp;
 pay::Client client(
     espHttp, [] { return static_cast<uint32_t>(millis()); },
@@ -81,6 +113,7 @@ bool startPayment(txsim::Machine &machine) {
   }
   client.urlAsCode(QR_AS_URL);
   if (QR_AS_URL) logger::warn("PAY", "QR_AS_URL aktif: QR berisi alamat gambar, hanya untuk simulasi sandbox");
+  client.useLedger(&nvsLedger);  // sorts out what a power cut left behind, before the first customer
   machine.attach(&client);
   xTaskCreate(networkTask, "pay", 12288, nullptr, 1, nullptr);
   logger::info("PAY", "Pembayaran asli aktif: %s", BACKEND_URL);

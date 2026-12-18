@@ -98,6 +98,24 @@ With either left empty the transaction stays the simulation that "pays" by itsel
 The Nextion has no QR component, so the firmware draws the modules as `fill` rectangles over the white tile of the payment
 page. It switches the line to 115200 baud with `bauds=` (not saved by the display) while it draws, then back to 9600.
 
+
+### If the power goes in the middle of a payment
+
+The board writes the order it is working on to the flash (NVS key `pay/order`) **before** each step:
+QR shown, claim sent, payment used up. At the next boot, before anything else, it asks the server what
+became of it and says so in the log (`/logs`, level warn or error):
+
+| What was left behind | What the board does | Log |
+|---|---|---|
+| QR shown, nobody paid | cancels the order | `Order dari boot sebelumnya dibatalkan` |
+| QR shown, **paid**, not used | cannot cancel it: flagged | `PERLU REFUND: ... sudah dibayar` |
+| Claim sent, answer unknown | repeats the claim with the same `Idempotency-Key` | if it had gone through: `PERLU REFUND: ... sudah dipakai`, and the order is reported `interrupted` |
+| Payment used, fill cut short | reports `interrupted` | `PERLU DICEK` |
+
+The claim carries a random `Idempotency-Key`, the same for every repeat of one claim, so a lost answer
+is not mistaken for "someone else already used it". If the server cannot be reached the board keeps trying
+for a few minutes (WiFi and the clock come up first), and the record stays in the flash until it worked.
+
 ## Layout
 
 | Path | What it is |

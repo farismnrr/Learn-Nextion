@@ -39,6 +39,8 @@ type Order struct {
 	CheckedAt     time.Time `json:"checked_at"` // last time Midtrans was asked
 	PaidAt        time.Time `json:"paid_at"`
 	ClaimedAt     time.Time `json:"claimed_at"`
+	FinishedAt    time.Time `json:"finished_at"`
+	Result        string    `json:"result,omitempty"`    // how the fill ended, as the dispenser reported it: completed or interrupted
 	ClaimKey      string    `json:"claim_key,omitempty"` // the dispenser's Idempotency-Key of the claim that won
 }
 

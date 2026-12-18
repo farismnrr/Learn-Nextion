@@ -97,7 +97,7 @@ func TestHealthIsOpenAndEmpty(t *testing.T) {
 }
 
 func TestEveryOrderRouteNeedsAKey(t *testing.T) {
-	for _, c := range [][2]string{{"POST", "/v1/orders"}, {"GET", "/v1/orders/x"}, {"POST", "/v1/orders/x/cancel"}, {"POST", "/v1/orders/x/claim"}} {
+	for _, c := range [][2]string{{"POST", "/v1/orders"}, {"GET", "/v1/orders/x"}, {"POST", "/v1/orders/x/cancel"}, {"POST", "/v1/orders/x/claim"}, {"POST", "/v1/orders/x/finish"}} {
 		r := newRig(t, false) // a fresh rig per route: three wrong keys each, under the limit
 		for _, key := range []string{"", "wrong", key1 + "x"} {
 			if code, _ := r.call(c[0], c[1], key, ""); code != 401 {
@@ -358,5 +358,39 @@ func TestClaimWithAKeyCanBeAskedAgainAfterALostAnswer(t *testing.T) {
 	}
 	if code, _ := r.call("POST", path, key2, "", "Idempotency-Key", "claim-0001-aaaa"); code != 404 {
 		t.Fatalf("another dispenser cannot replay it, it does not even see the order: %d", code)
+	}
+}
+
+func TestFinishOverHTTP(t *testing.T) {
+	r := newRig(t, false)
+	_, o := r.call("POST", "/v1/orders", key1, "")
+	id := o["id"].(string)
+	path := "/v1/orders/" + id + "/finish"
+	if code, c := r.call("POST", path, key1, `{"result":"completed"}`); code != 409 || c["error"] != "not_claimed" {
+		t.Fatalf("not claimed yet: %d %v", code, c)
+	}
+	r.fake.SetState(id, "settlement")
+	r.add(5 * time.Second)
+	r.call("GET", "/v1/orders/"+id, key1, "")
+	r.call("POST", "/v1/orders/"+id+"/claim", key1, "")
+	for _, bad := range []string{"", "not json", `{"result":"fine"}`, `{}`} {
+		if code, c := r.call("POST", path, key1, bad); code != 400 || c["error"] != "bad_request" {
+			t.Fatalf("%q: %d %v", bad, code, c)
+		}
+	}
+	if code, _ := r.call("POST", path, key2, `{"result":"completed"}`); code != 404 {
+		t.Fatalf("another dispenser cannot finish it: %d", code)
+	}
+	if code, c := r.call("POST", path, key1, `{"result":"completed"}`); code != 200 || c["result"] != "completed" {
+		t.Fatalf("%d %v", code, c)
+	}
+	if code, _ := r.call("POST", path, key1, `{"result":"completed"}`); code != 200 {
+		t.Fatalf("the same again: %d", code)
+	}
+	if code, c := r.call("POST", path, key1, `{"result":"interrupted"}`); code != 409 || c["error"] != "already_ended" {
+		t.Fatalf("%d %v", code, c)
+	}
+	if code, _ := r.call("POST", path, "", `{"result":"completed"}`); code != 401 {
+		t.Fatalf("no key: %d", code)
 	}
 }

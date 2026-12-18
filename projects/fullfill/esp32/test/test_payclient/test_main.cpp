@@ -470,6 +470,285 @@ void test_a_claim_the_server_refuses_is_final() {
   }
 }
 
+// ── across power cuts ────────────────────────────────────────────────────────
+
+// The board's flash, in memory: what it holds survives a "reboot" (a new Client).
+struct MemLedger : pay::Ledger {
+  pay::Record held;
+  int saves = 0, clears = 0;
+  bool load(pay::Record &out) override {
+    if (held.stage == pay::Record::None) return false;
+    out = held;
+    return true;
+  }
+  void save(const pay::Record &r) override {
+    held = r;
+    saves++;
+  }
+  void clear() override {
+    held = pay::Record();
+    clears++;
+  }
+  void put(const char *id, uint8_t stage, const char *key = "") {
+    snprintf(held.id, sizeof(held.id), "%s", id);
+    snprintf(held.key, sizeof(held.key), "%s", key);
+    held.stage = stage;
+  }
+};
+
+void test_normal_progress_is_written_down_step_by_step_and_cleared_at_the_end() {
+  keys = 0;
+  FakeHttp h;
+  MemLedger flash;
+  Client c(h, clockNow, logTo, nextKey);
+  c.useLedger(&flash);
+  waiting(c, h);
+  TEST_ASSERT_EQUAL(pay::Record::Open, flash.held.stage);
+  TEST_ASSERT_EQUAL_STRING("ff-1", flash.held.id);
+  h.fallback = {200, state("paid")};
+  run(c, 2200);
+  TEST_ASSERT_EQUAL(pay::Record::Open, flash.held.stage);  // paid, not yet used
+  h.answers.push_back({-1, ""});                           // the claim's answer is lost once
+  h.answers.push_back({200, "{}"});
+  c.claim();
+  c.step();
+  TEST_ASSERT_EQUAL(pay::Record::Claiming, flash.held.stage);  // written before the claim went out
+  TEST_ASSERT_EQUAL_STRING("test-key-0001", flash.held.key);
+  run(c, 3000);
+  TEST_ASSERT_EQUAL(pay::Record::Claimed, flash.held.stage);
+  c.finish(true);
+  run(c, 300);
+  TEST_ASSERT_EQUAL(1, h.count("POST /v1/orders/ff-1/finish"));
+  TEST_ASSERT_EQUAL(pay::Record::None, flash.held.stage);  // nothing left to tidy up
+}
+
+void test_a_record_is_dropped_when_the_order_ends_without_a_fill() {
+  for (int ending = 0; ending < 3; ending++) {
+    FakeHttp h;
+    MemLedger flash;
+    Client c(h, clockNow, logTo, nextKey);
+    c.useLedger(&flash);
+    waiting(c, h);
+    h.fallback = ending == 0 ? Reply{200, state("expired", 0)} : ending == 1 ? Reply{200, state("failed")} : Reply{404, "{}"};
+    run(c, 2200);
+    TEST_ASSERT_EQUAL_MESSAGE(pay::Record::None, flash.held.stage, "ended");
+  }
+  FakeHttp h;
+  MemLedger flash;
+  Client c(h, clockNow, logTo, nextKey);
+  c.useLedger(&flash);
+  paid(c, h);
+  h.answers.push_back({409, "{}"});
+  c.claim();
+  run(c, 300);
+  TEST_ASSERT_EQUAL(Claim::Refused, c.claimState());
+  TEST_ASSERT_EQUAL(pay::Record::None, flash.held.stage);  // a refused claim leaves nothing to resume
+}
+
+void test_after_a_reboot_an_unpaid_qr_is_cancelled() {
+  FakeHttp h;
+  MemLedger flash;
+  flash.put("ff-old", pay::Record::Open);
+  Client c(h, clockNow, logTo, nextKey);
+  c.useLedger(&flash);
+  c.begin();   // a customer is already waiting: the old order is dealt with first
+  h.answers.push_back({200, "{}"});
+  h.answers.push_back({201, created()});
+  run(c, 400);
+  TEST_ASSERT_EQUAL_STRING("POST /v1/orders/ff-old/cancel", h.asked[0].c_str());
+  TEST_ASSERT_EQUAL_STRING("POST /v1/orders", h.asked[1].c_str());
+  TEST_ASSERT_TRUE(logged("dibatalkan"));
+  TEST_ASSERT_EQUAL_STRING("ff-1", flash.held.id);  // and the new order is the one written down now
+}
+
+void test_after_a_reboot_a_paid_but_unused_order_is_flagged_for_a_refund() {
+  FakeHttp h;
+  MemLedger flash;
+  flash.put("ff-old", pay::Record::Open);
+  h.answers.push_back({409, "{\"error\":\"cannot_cancel\"}"});
+  Client c(h, clockNow, logTo, nextKey);
+  c.useLedger(&flash);
+  run(c, 300);
+  TEST_ASSERT_TRUE(logged("PERLU REFUND: order ff-old"));
+  TEST_ASSERT_EQUAL(2, logLevels.back());
+  TEST_ASSERT_EQUAL(pay::Record::None, flash.held.stage);
+}
+
+void test_after_a_reboot_an_order_the_server_does_not_know_is_only_noted() {
+  FakeHttp h;
+  MemLedger flash;
+  flash.put("ff-old", pay::Record::Open);
+  h.answers.push_back({404, "{}"});
+  Client c(h, clockNow, logTo, nextKey);
+  c.useLedger(&flash);
+  run(c, 300);
+  TEST_ASSERT_TRUE(logged("tidak dikenal"));
+  TEST_ASSERT_FALSE(logged("REFUND"));
+  TEST_ASSERT_EQUAL(pay::Record::None, flash.held.stage);
+}
+
+void test_after_a_reboot_a_claim_that_went_through_is_found_by_its_key() {
+  FakeHttp h;
+  MemLedger flash;
+  flash.put("ff-old", pay::Record::Claiming, "key-from-before");
+  h.answers.push_back({200, "{}"});   // the server answers the replay: the payment was used up
+  h.answers.push_back({200, "{}"});   // and takes the report
+  Client c(h, clockNow, logTo, nextKey);
+  c.useLedger(&flash);
+  run(c, 300);
+  TEST_ASSERT_EQUAL_STRING("POST /v1/orders/ff-old/claim", h.asked[0].c_str());
+  TEST_ASSERT_EQUAL_STRING("key-from-before", h.keysSent[0].c_str());   // the key the board wrote down
+  TEST_ASSERT_EQUAL_STRING("POST /v1/orders/ff-old/finish", h.asked[1].c_str());
+  TEST_ASSERT_TRUE(logged("PERLU REFUND: order ff-old sudah dipakai"));
+  TEST_ASSERT_EQUAL(pay::Record::None, flash.held.stage);
+}
+
+void test_after_a_reboot_a_claim_that_never_went_through_is_only_noted() {
+  FakeHttp h;
+  MemLedger flash;
+  flash.put("ff-old", pay::Record::Claiming, "key-from-before");
+  h.answers.push_back({409, "{\"error\":\"not_paid\"}"});
+  Client c(h, clockNow, logTo, nextKey);
+  c.useLedger(&flash);
+  run(c, 300);
+  TEST_ASSERT_EQUAL(1, (int)h.asked.size());
+  TEST_ASSERT_TRUE(logged("tidak sempat dipakai"));
+  TEST_ASSERT_FALSE(logged("REFUND"));
+  TEST_ASSERT_EQUAL(pay::Record::None, flash.held.stage);
+}
+
+void test_after_a_reboot_a_fill_cut_short_is_reported_interrupted() {
+  FakeHttp h;
+  MemLedger flash;
+  flash.put("ff-old", pay::Record::Claimed, "key-from-before");
+  h.answers.push_back({200, "{\"result\":\"interrupted\"}"});
+  Client c(h, clockNow, logTo, nextKey);
+  c.useLedger(&flash);
+  run(c, 300);
+  TEST_ASSERT_EQUAL_STRING("POST /v1/orders/ff-old/finish", h.asked[0].c_str());
+  TEST_ASSERT_TRUE(logged("PERLU DICEK: order ff-old"));
+  TEST_ASSERT_EQUAL(pay::Record::None, flash.held.stage);
+}
+
+void test_a_server_that_is_down_at_boot_is_tried_again_and_the_record_stays() {
+  FakeHttp h;
+  h.fallback = {-1, ""};
+  MemLedger flash;
+  flash.put("ff-old", pay::Record::Open);
+  Client c(h, clockNow, logTo, nextKey);
+  c.useLedger(&flash);
+  run(c, 25000);   // WiFi and the clock may take their time: it keeps trying for minutes
+  TEST_ASSERT_TRUE(h.count("POST /v1/orders/ff-old/cancel") >= 3);
+  TEST_ASSERT_EQUAL(pay::Record::Open, flash.held.stage);   // not forgotten
+  run(c, 300000);
+  TEST_ASSERT_EQUAL(24, h.count("POST /v1/orders/ff-old/cancel"));   // then it stops for this boot
+  TEST_ASSERT_EQUAL(pay::Record::Open, flash.held.stage);            // the next boot tries again
+  TEST_ASSERT_TRUE(logged("belum bisa dibereskan"));
+  h.fallback = {200, "{}"};
+  Client next(h, clockNow, logTo, nextKey);
+  next.useLedger(&flash);
+  run(next, 300);
+  TEST_ASSERT_EQUAL(pay::Record::None, flash.held.stage);
+}
+
+void test_an_empty_or_odd_record_is_ignored() {
+  FakeHttp h;
+  MemLedger flash;
+  Client c(h, clockNow, logTo, nextKey);
+  c.useLedger(&flash);
+  run(c, 300);
+  TEST_ASSERT_EQUAL(0, (int)h.asked.size());
+  flash.held.stage = pay::Record::Claimed;   // a stage without an order id
+  Client d(h, clockNow, logTo, nextKey);
+  d.useLedger(&flash);
+  run(d, 300);
+  TEST_ASSERT_EQUAL(0, (int)h.asked.size());
+  Client e(h, clockNow, logTo, nextKey);
+  e.useLedger(nullptr);   // no flash at all: everything still works
+  waiting(e, h);
+}
+
+// ── telling the server how a fill ended ──────────────────────────────────────
+
+void test_the_end_of_a_fill_is_reported_with_its_result() {
+  for (bool completed : {true, false}) {
+    FakeHttp h;
+    Client c(h, clockNow, logTo, nextKey);
+    paid(c, h);
+    h.answers.push_back({200, "{}"});
+    c.claim();
+    run(c, 300);
+    h.answers.push_back({200, "{}"});
+    c.finish(completed);
+    run(c, 300);
+    TEST_ASSERT_EQUAL(1, h.count("POST /v1/orders/ff-1/finish"));
+    TEST_ASSERT_TRUE(completed ? true : true);
+    run(c, 6000);
+    TEST_ASSERT_EQUAL(1, h.count("POST /v1/orders/ff-1/finish"));   // once is enough
+  }
+}
+
+void test_a_report_that_does_not_get_through_is_repeated_then_left_to_the_next_boot() {
+  FakeHttp h;
+  MemLedger flash;
+  Client c(h, clockNow, logTo, nextKey);
+  c.useLedger(&flash);
+  paid(c, h);
+  h.answers.push_back({200, "{}"});
+  c.claim();
+  run(c, 300);
+  h.fallback = {-1, ""};
+  c.finish(true);
+  run(c, 30000);
+  TEST_ASSERT_EQUAL(6, h.count("POST /v1/orders/ff-1/finish"));
+  TEST_ASSERT_TRUE(logged("belum terkirim"));
+  TEST_ASSERT_EQUAL(pay::Record::Claimed, flash.held.stage);   // the next boot will report it
+}
+
+void test_a_report_the_server_refuses_is_noted_and_not_repeated() {
+  FakeHttp h;
+  MemLedger flash;
+  Client c(h, clockNow, logTo, nextKey);
+  c.useLedger(&flash);
+  paid(c, h);
+  h.answers.push_back({200, "{}"});
+  c.claim();
+  run(c, 300);
+  h.fallback = {409, "{\"error\":\"already_ended\"}"};
+  c.finish(false);
+  run(c, 10000);
+  TEST_ASSERT_EQUAL(1, h.count("POST /v1/orders/ff-1/finish"));
+  TEST_ASSERT_TRUE(logged("menolak laporan"));
+  TEST_ASSERT_EQUAL(pay::Record::None, flash.held.stage);
+}
+
+void test_there_is_nothing_to_report_without_a_used_payment() {
+  FakeHttp h;
+  Client c(h, clockNow, logTo, nextKey);
+  paid(c, h);
+  c.finish(true);   // paid, but never used
+  run(c, 3000);
+  TEST_ASSERT_EQUAL(0, h.count("POST /v1/orders/ff-1/finish"));
+}
+
+void test_a_new_customer_does_not_overwrite_the_record_of_a_fill_still_to_be_reported() {
+  FakeHttp h;
+  MemLedger flash;
+  Client c(h, clockNow, logTo, nextKey);
+  c.useLedger(&flash);
+  paid(c, h);
+  h.answers.push_back({200, "{}"});
+  c.claim();
+  run(c, 300);
+  h.fallback = {-1, ""};            // the report cannot get through
+  c.finish(true);
+  c.begin();                        // the next customer is already there
+  h.answers.push_back({-1, ""});    // the first try to report fails
+  h.answers.push_back({201, created("ff-2")});
+  run(c, 400);
+  TEST_ASSERT_EQUAL_STRING("ff-1", flash.held.id);   // ff-1 is still what a reboot would find
+}
+
 // ── giving up ────────────────────────────────────────────────────────────────
 
 void test_cancelling_an_unpaid_order_tells_the_server() {
@@ -633,6 +912,21 @@ int main() {
   RUN_TEST(test_an_order_made_while_cancelling_is_cancelled_when_it_arrives);
   RUN_TEST(test_an_answer_for_a_dropped_order_is_ignored_and_the_order_cancelled);
   RUN_TEST(test_a_stale_poll_or_claim_answer_changes_nothing);
+  RUN_TEST(test_normal_progress_is_written_down_step_by_step_and_cleared_at_the_end);
+  RUN_TEST(test_a_record_is_dropped_when_the_order_ends_without_a_fill);
+  RUN_TEST(test_after_a_reboot_an_unpaid_qr_is_cancelled);
+  RUN_TEST(test_after_a_reboot_a_paid_but_unused_order_is_flagged_for_a_refund);
+  RUN_TEST(test_after_a_reboot_an_order_the_server_does_not_know_is_only_noted);
+  RUN_TEST(test_after_a_reboot_a_claim_that_went_through_is_found_by_its_key);
+  RUN_TEST(test_after_a_reboot_a_claim_that_never_went_through_is_only_noted);
+  RUN_TEST(test_after_a_reboot_a_fill_cut_short_is_reported_interrupted);
+  RUN_TEST(test_a_server_that_is_down_at_boot_is_tried_again_and_the_record_stays);
+  RUN_TEST(test_an_empty_or_odd_record_is_ignored);
+  RUN_TEST(test_the_end_of_a_fill_is_reported_with_its_result);
+  RUN_TEST(test_a_report_that_does_not_get_through_is_repeated_then_left_to_the_next_boot);
+  RUN_TEST(test_a_report_the_server_refuses_is_noted_and_not_repeated);
+  RUN_TEST(test_there_is_nothing_to_report_without_a_used_payment);
+  RUN_TEST(test_a_new_customer_does_not_overwrite_the_record_of_a_fill_still_to_be_reported);
   RUN_TEST(test_nothing_is_asked_when_there_is_nothing_to_do);
   return UNITY_END();
 }

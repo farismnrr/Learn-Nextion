@@ -9,6 +9,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -48,6 +49,7 @@ func New(o Options) http.Handler {
 	mux.HandleFunc("GET /v1/orders/{id}", s.device(s.get))
 	mux.HandleFunc("POST /v1/orders/{id}/cancel", s.device(s.cancel))
 	mux.HandleFunc("POST /v1/orders/{id}/claim", s.device(s.claim))
+	mux.HandleFunc("POST /v1/orders/{id}/finish", s.device(s.finish))
 	mux.HandleFunc("POST /v1/midtrans/notification", s.notification)
 	return s.wrap(mux)
 }
@@ -200,6 +202,7 @@ type orderView struct {
 	QRURL     string `json:"qr_url,omitempty"`    // Midtrans' picture of the same QR: what its sandbox simulator wants
 	ExpiresIn int    `json:"expires_in"`          // seconds left, so the dispenser needs no clock
 	PaidAt    string `json:"paid_at,omitempty"`
+	Result    string `json:"result,omitempty"` // how a claimed fill ended
 }
 
 func (s *server) view(o orders.Order) orderView {
@@ -211,6 +214,7 @@ func (s *server) view(o orders.Order) orderView {
 			v.ExpiresIn = int(left.Seconds())
 		}
 	}
+	v.Result = o.Result
 	if !o.PaidAt.IsZero() {
 		v.PaidAt = o.PaidAt.UTC().Format(time.RFC3339)
 	}
@@ -241,6 +245,12 @@ func (s *server) problem(w http.ResponseWriter, err error) {
 		fail(w, 409, "not_paid", "the order is not paid")
 	case errors.Is(err, orders.ErrAlreadyClaimed):
 		fail(w, 409, "already_claimed", "the order was already used")
+	case errors.Is(err, orders.ErrNotClaimed):
+		fail(w, 409, "not_claimed", "the order was not claimed")
+	case errors.Is(err, orders.ErrAlreadyEnded):
+		fail(w, 409, "already_ended", "the order already ended another way")
+	case errors.Is(err, orders.ErrBadResult):
+		fail(w, 400, "bad_request", "result must be completed or interrupted")
 	case errors.Is(err, orders.ErrCannotCancel):
 		fail(w, 409, "cannot_cancel", "the order is already paid")
 	default:
@@ -306,6 +316,20 @@ func (s *server) claim(w http.ResponseWriter, r *http.Request, device string) {
 		if replayed {
 			w.Header().Set("Idempotent-Replayed", "true")
 		}
+		writeJSON(w, 200, s.view(o))
+	}
+}
+
+// finish: the dispenser says how a claimed fill ended, {"result":"completed"|"interrupted"}.
+func (s *server) finish(w http.ResponseWriter, r *http.Request, device string) {
+	var in struct {
+		Result string `json:"result"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&in); err != nil {
+		fail(w, 400, "bad_request", "send {\"result\":\"completed\"} or {\"result\":\"interrupted\"}")
+		return
+	}
+	if o, ok := s.own(w, r, device, func(id string) (orders.Order, error) { return s.Service.Finish(id, in.Result) }); ok {
 		writeJSON(w, 200, s.view(o))
 	}
 }

@@ -367,3 +367,37 @@ func TestClaimRaceHasOneWinner(t *testing.T) {
 		t.Fatalf("exactly one claim may win, got %d (replays %d, refused %d)", wins, replays, refused)
 	}
 }
+
+func TestFinishRecordsHowAClaimedFillEnded(t *testing.T) {
+	r := newRig(t)
+	o := r.create(t)
+	if _, err := r.svc.Finish(o.ID, "completed"); !errors.Is(err, orders.ErrNotClaimed) {
+		t.Fatalf("an order that is not even paid cannot be finished: %v", err)
+	}
+	r.fake.SetState(o.ID, "settlement")
+	if _, err := r.svc.Sync(ctx, o.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.svc.Finish(o.ID, "completed"); !errors.Is(err, orders.ErrNotClaimed) {
+		t.Fatalf("paid but not used: %v", err)
+	}
+	if _, _, err := r.svc.Claim(o.ID, "key-for-finish"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.svc.Finish(o.ID, "done!"); !errors.Is(err, orders.ErrBadResult) {
+		t.Fatalf("only two results exist: %v", err)
+	}
+	got, err := r.svc.Finish(o.ID, "interrupted")
+	if err != nil || got.Result != "interrupted" || got.FinishedAt.IsZero() {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if again, err := r.svc.Finish(o.ID, "interrupted"); err != nil || !again.FinishedAt.Equal(got.FinishedAt) {
+		t.Fatalf("the same report twice is harmless and keeps the first time: %+v %v", again, err)
+	}
+	if _, err := r.svc.Finish(o.ID, "completed"); !errors.Is(err, orders.ErrAlreadyEnded) {
+		t.Fatalf("a fill does not end twice in different ways: %v", err)
+	}
+	if _, err := r.svc.Finish("ff-unknown", "completed"); !errors.Is(err, orders.ErrNotFound) {
+		t.Fatalf("%v", err)
+	}
+}

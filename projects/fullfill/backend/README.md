@@ -23,11 +23,16 @@ ESP32 ──https, X-Device-Key──▶ this service ──server key──▶ 
    and a claim whose answer was lost can be asked again with the same key: it gets the same
    `200` (header `Idempotent-Replayed: true`) instead of `409`. A different key, or none, on an
    already claimed order is still refused. Use a new random key for every claim.
-4. `POST /v1/orders/{id}/cancel` withdraws an open QR (customer left). A paid order cannot be
+4. When the fill is over, `POST /v1/orders/{id}/finish` with `{"result":"completed"}` (the water ran
+   and the tumbler was taken) or `{"result":"interrupted"}` (a fault, or a power cut found at the next
+   boot). Saying the same thing twice is fine; a different result afterwards gets `409 already_ended`,
+   an order that is not claimed `409 not_claimed`. A claimed order that never gets a result is one an
+   operator should look at.
+5. `POST /v1/orders/{id}/cancel` withdraws an open QR (customer left). A paid order cannot be
    cancelled (`409`).
 
 Errors are `{"error": "<code>", "message": "..."}`: `401 unauthorized`, `404 not_found`,
-`400 bad_request` (a bad Idempotency-Key), `409 not_paid | already_claimed | cannot_cancel`, `429 rate_limited`, `502 upstream`.
+`400 bad_request` (a bad Idempotency-Key), `409 not_paid | already_claimed | not_claimed | already_ended | cannot_cancel`, `429 rate_limited`, `502 upstream`.
 
 ## Security
 
