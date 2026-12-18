@@ -103,8 +103,8 @@ creates `/etc/fullfill-backend.env` from `env.example` and stops so you can fill
 `Caddyfile` block to Caddy once.
 
 ```bash
-cd ~ && curl -fsSLO https://github.com/farismnrr/Learn-Nextion/releases/download/backend-v0.1.2/update.sh && chmod +x update.sh && sudo ./update.sh
+cd ~ && curl -fsSLO https://github.com/farismnrr/Learn-Nextion/releases/download/backend-v0.1.3/update.sh && chmod +x update.sh && sudo ./update.sh
 ```
 
 Every later update is `cd ~ && sudo ./update.sh`: it finds the newest backend release (or take a version:
-`sudo ./update.sh 0.1.2`), checks the SHA-256, swaps the binary in and restarts the service.
+`sudo ./update.sh 0.1.3`), checks the SHA-256, swaps the binary in and restarts the service.

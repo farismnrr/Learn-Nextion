@@ -47,6 +47,7 @@ done
 # The binaries are the release itself: download one and run it. The deploy files sit beside them.
 cp .env.example dist/env.example
 cp deploy/fullfill-backend.service deploy/Caddyfile deploy/update.sh dist/
+sed -i "s/__VERSION__/$version/" dist/update.sh
 chmod +x dist/update.sh
 (cd dist && sha256sum fullfill-backend_linux_* update.sh fullfill-backend.service env.example Caddyfile > checksums.txt)
 ls -lh dist

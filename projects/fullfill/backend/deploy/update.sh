@@ -3,7 +3,7 @@
 # It is itself an asset of every release, so the first time you only need to download this file.
 #
 #   sudo ./update.sh            the newest backend release
-#   sudo ./update.sh 0.1.2      a specific version
+#   sudo ./update.sh 0.1.3      a specific version
 #
 # First time it also installs the systemd service and makes /etc/fullfill-backend.env from the
 # example, then stops so you can fill in the keys. Run it again and the service starts.
@@ -15,10 +15,15 @@ case "$(uname -m)" in
   *) echo "unsupported CPU: $(uname -m)" >&2; exit 1 ;;
 esac
 
+# release.sh writes the release's own version here. GitHub's release list can lag a few minutes
+# behind a fresh release, so the newest of the two is used and an old list can never win.
+self=__VERSION__
+[[ $self == __* ]] && self=0.0.0
 version=${1:-}
 if [[ -z $version ]]; then
-  version=$(curl -fsSL "https://api.github.com/repos/$repo/releases?per_page=30" \
-    | grep -o '"tag_name": *"backend-v[0-9.]*"' | grep -o '[0-9][0-9.]*' | sort -V | tail -1)
+  latest=$(curl -fsSL "https://api.github.com/repos/$repo/releases?per_page=30" 2>/dev/null \
+    | grep -o '"tag_name": *"backend-v[0-9.]*"' | grep -o '[0-9][0-9.]*' || true)
+  version=$(printf '%s\n' "$self" $latest | sort -V | tail -1)
 fi
 [[ -n $version ]] || { echo "no backend release found" >&2; exit 1; }
 
@@ -26,7 +31,11 @@ bin="fullfill-backend_linux_$arch"
 base="https://github.com/$repo/releases/download/backend-v$version"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-fetch() { curl -fsSL -o "$tmp/$1" "$base/$1"; (cd "$tmp" && grep " $1\$" checksums.txt | sha256sum -c -); }
+fetch() {
+  curl -fsSL -o "$tmp/$1" "$base/$1"
+  grep " $1\$" "$tmp/checksums.txt" > "$tmp/$1.sum" || { echo "release $version has no checksum for $1" >&2; exit 1; }
+  (cd "$tmp" && sha256sum -c "$1.sum")
+}
 echo "==> downloading $version"
 curl -fsSL -o "$tmp/checksums.txt" "$base/checksums.txt"
 fetch "$bin"
