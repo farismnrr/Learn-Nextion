@@ -14,6 +14,6 @@
 #define BACKEND_URL ""
 #define DEVICE_KEY ""
 
-// Sandbox testing only: 1 draws the address of Midtrans' QR picture as the QR, so scanning it with a phone
-// gives a link to paste into Midtrans' simulator. A real wallet cannot pay such a code: leave it 0 otherwise.
-#define QR_AS_URL 0
+// 1 draws the address of Midtrans' QR picture as the QR, so scanning it with a phone gives a link to paste into
+// Midtrans' simulator (sandbox). A real wallet cannot pay such a code: set 0 before going to production.
+#define QR_AS_URL 1
