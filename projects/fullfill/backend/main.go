@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -27,21 +28,35 @@ var (
 )
 
 func main() {
-	showVersion := flag.Bool("version", false, "print the version and exit")
-	envFile := flag.String("env", ".env", "optional file of KEY=VALUE settings (real environment variables win)")
-	flag.Parse()
-	if *showVersion {
-		fmt.Printf("fullfill-backend %s (%s)\n", version, commit)
-		return
-	}
-	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	if err := run(*envFile, log); err != nil {
-		log.Error("stopped", "err", err)
-		os.Exit(1)
-	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	code := cli(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
 }
 
-func run(envFile string, log *slog.Logger) error {
+// cli is main without the process around it: it returns the exit code.
+func cli(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("fullfill-backend", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	showVersion := fs.Bool("version", false, "print the version and exit")
+	envFile := fs.String("env", ".env", "optional file of KEY=VALUE settings (real environment variables win)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *showVersion {
+		fmt.Fprintf(stdout, "fullfill-backend %s (%s)\n", version, commit)
+		return 0
+	}
+	log := slog.New(slog.NewJSONHandler(stdout, nil))
+	if err := run(ctx, *envFile, log); err != nil {
+		log.Error("stopped", "err", err)
+		return 1
+	}
+	return 0
+}
+
+// run serves until ctx is cancelled (a signal, in production).
+func run(ctx context.Context, envFile string, log *slog.Logger) error {
 	if err := config.LoadDotEnv(envFile); err != nil {
 		return err
 	}
@@ -71,9 +86,7 @@ func run(envFile string, log *slog.Logger) error {
 		WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second,
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	go watch(ctx, svc, cfg.AttentionGrace, log)
+	go watch(ctx, svc, cfg.AttentionGrace, watchEvery, log)
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
 	env := "sandbox"
@@ -98,9 +111,11 @@ func run(envFile string, log *slog.Logger) error {
 // watch looks for orders that need a person every few minutes and writes each one to the log once
 // (a log alert on "needs attention" is the simplest way to be told). It also settles orders whose
 // QR ran out unwatched, so a payment nobody noticed is found without anyone opening the report.
-func watch(ctx context.Context, svc *orders.Service, grace time.Duration, log *slog.Logger) {
+const watchEvery = 5 * time.Minute
+
+func watch(ctx context.Context, svc *orders.Service, grace, every time.Duration, log *slog.Logger) {
 	seen := map[string]bool{}
-	tick := time.NewTicker(5 * time.Minute)
+	tick := time.NewTicker(every)
 	defer tick.Stop()
 	for {
 		c, cancel := context.WithTimeout(ctx, 2*time.Minute)

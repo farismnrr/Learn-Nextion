@@ -146,3 +146,33 @@ func TestAdminKeyIsOptionalButMustBeStrongAndSeparate(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+func TestAddressAndPathsCanBeSet(t *testing.T) {
+	m := base()
+	m["ADDR"], m["DATA_DIR"], m["PUBLIC_URL"] = "0.0.0.0:9000", "/var/lib/x", "https://pay.example/"
+	c, err := Load(env(m))
+	if err != nil || c.Addr != "0.0.0.0:9000" || c.DataDir != "/var/lib/x" || c.PublicURL != "https://pay.example" {
+		t.Fatalf("%+v %v", c, err)
+	}
+}
+
+func TestLoadDotEnvReportsAFileItCannotUse(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "plain")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := LoadDotEnv(filepath.Join(file, "inside")); err == nil { // a path through a file: not "missing", broken
+		t.Fatal("a path that cannot be opened must be reported, not mistaken for no file")
+	}
+	bad := filepath.Join(dir, "bad.env")
+	_ = os.WriteFile(bad, []byte("A=1\nnot a pair\n"), 0o600)
+	if err := LoadDotEnv(bad); err == nil || !strings.Contains(err.Error(), "bad.env") {
+		t.Fatalf("%v", err)
+	}
+	withNul := filepath.Join(dir, "nul.env")
+	_ = os.WriteFile(withNul, []byte("BAD\x00KEY=1\n"), 0o600)
+	if err := LoadDotEnv(withNul); err == nil {
+		t.Fatal("a name the environment cannot hold is an error")
+	}
+}

@@ -715,3 +715,76 @@ func TestCancelAgainstPaymentNeverGivesWaterForACancelledOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestOwnerSaysWhoAnOrderBelongsTo(t *testing.T) {
+	r := newRig(t)
+	o := r.create(t)
+	if dev, ok := r.svc.Owner(o.ID); !ok || dev != "d1" {
+		t.Fatalf("%q %v", dev, ok)
+	}
+	if _, ok := r.svc.Owner("ff-unknown"); ok {
+		t.Fatal("an unknown order has no owner")
+	}
+}
+
+func TestPollingAnOrderPaidWithTheWrongAmountKeepsItOpen(t *testing.T) {
+	r := newRig(t)
+	o := r.create(t)
+	r.fake.SetState(o.ID, "settlement")
+	r.fake.SetAmount(o.ID, 1)
+	r.clock.add(5 * time.Second)
+	got, err := r.svc.Get(ctx, o.ID)
+	if err != nil || got.Status != orders.Pending {
+		t.Fatalf("money that does not match the price is never accepted: %+v %v", got, err)
+	}
+}
+
+func TestPollingAnUnknownOrderIsNotFound(t *testing.T) {
+	r := newRig(t)
+	if _, err := r.svc.Get(ctx, "ff-unknown"); !errors.Is(err, orders.ErrNotFound) {
+		t.Fatalf("%v", err)
+	}
+	if _, err := r.svc.Sync(ctx, "ff-unknown"); !errors.Is(err, orders.ErrNotFound) {
+		t.Fatalf("%v", err)
+	}
+}
+
+// onStatus runs a function the first time Midtrans is asked about an order, and then fails the
+// question: the order changes underneath a request that already read it.
+type onStatus struct {
+	orders.Gateway
+	once sync.Once
+	do   func()
+}
+
+func (g *onStatus) Status(ctx context.Context, id string) (midtrans.Status, error) {
+	g.once.Do(g.do)
+	return midtrans.Status{}, errors.New("midtrans unreachable")
+}
+
+func TestAnOrderThatChangedWhileMidtransWasBeingAskedIsNotExpiredOver(t *testing.T) {
+	for _, via := range []string{"Get", "Reconcile"} {
+		r := newRig(t)
+		o := r.create(t)
+		gw := &onStatus{Gateway: midtrans.New(false, key).WithBaseURL(r.fake.URL)}
+		store, err := orders.OpenStore(r.dir, r.clock.now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc := orders.NewService(store, gw, 2000, 5*time.Minute, slog.New(slog.NewTextHandler(io.Discard, nil)), r.clock.now)
+		gw.do = func() { _, _ = svc.Cancel(ctx, o.ID) } // someone cancels while we are asking
+		r.clock.add(10 * time.Minute)
+		if via == "Get" {
+			r.clock.add(0)
+			got, _ := svc.Get(ctx, o.ID)
+			if got.Status != orders.Canceled {
+				t.Fatalf("%s: a cancelled order is not overwritten by the expiry: %v", via, got.Status)
+			}
+		} else {
+			svc.Reconcile(ctx)
+			if got, _ := svc.Get(ctx, o.ID); got.Status != orders.Canceled {
+				t.Fatalf("%s: a cancelled order is not overwritten by the expiry: %v", via, got.Status)
+			}
+		}
+	}
+}

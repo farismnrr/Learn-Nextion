@@ -22,7 +22,12 @@ jobs:
           go-version-file: projects/fullfill/backend/go.mod
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
-      - run: go test -race -cover ./...
+      - run: go test -race -coverprofile=cover.out ./...
+      - name: Coverage must not drop
+        run: |
+          total=$(go tool cover -func=cover.out | awk '/^total:/ {sub("%","",$3); print $3}')
+          echo "statements covered: $total%"
+          awk -v t="$total" 'BEGIN { exit !(t >= 97) }' || { echo "below 97%"; exit 1; }
       - run: CGO_ENABLED=0 go build -trimpath -o /dev/null .
 
   # The firmware's own payment client, compiled for the computer, against this backend's real handlers

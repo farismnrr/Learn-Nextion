@@ -475,3 +475,42 @@ func TestWithoutAnAdminKeyThereIsNoReport(t *testing.T) {
 		}
 	}
 }
+
+func TestABugInAHandlerBecomesA500NotACrash(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	// no Service at all: the handler dereferences nil, which is exactly the kind of bug this guards against
+	h := api.New(api.Options{Devices: map[string]string{"fullfill-01": key1}, Log: log, Now: time.Now})
+	req := httptest.NewRequest("POST", "/v1/orders", nil)
+	req.RemoteAddr = "203.0.113.9:4000"
+	req.Header.Set("X-Device-Key", key1)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != 500 || !strings.Contains(w.Body.String(), "internal") {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	if req2 := httptest.NewRequest("GET", "/healthz", nil); true {
+		w2 := httptest.NewRecorder()
+		h.ServeHTTP(w2, req2)
+		if w2.Code != 200 {
+			t.Fatal("and the service keeps answering")
+		}
+	}
+}
+
+func TestWhoIsCallingWhenTheAddressIsOdd(t *testing.T) {
+	r := newRig(t, false)
+	for i := 0; i < 10; i++ { // a client with no port in its address still counts as one caller
+		req := httptest.NewRequest("GET", "/v1/orders/x", nil)
+		req.RemoteAddr = "not-an-address"
+		req.Header.Set("X-Device-Key", "wrong")
+		r.h.ServeHTTP(httptest.NewRecorder(), req)
+	}
+	req := httptest.NewRequest("GET", "/v1/orders/x", nil)
+	req.RemoteAddr = "not-an-address"
+	req.Header.Set("X-Device-Key", key1)
+	w := httptest.NewRecorder()
+	r.h.ServeHTTP(w, req)
+	if w.Code != 429 {
+		t.Fatalf("ten wrong keys from one address block it, whatever the address looks like: %d", w.Code)
+	}
+}
