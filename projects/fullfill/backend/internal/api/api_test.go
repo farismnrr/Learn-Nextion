@@ -26,6 +26,8 @@ const (
 	key2      = "fedcba9876543210fedcba9876543210"
 )
 
+const adminKey = "admin-key-0123456789abcdefghij"
+
 type rig struct {
 	last http.Header // headers of the last answer
 	h    http.Handler
@@ -54,6 +56,7 @@ func newRig(t *testing.T, requireHTTPS bool) *rig {
 	r.h = api.New(api.Options{
 		Service: svc, Devices: map[string]string{"fullfill-01": key1, "fullfill-02": key2},
 		SignatureKeys: []string{serverKey, sigKey}, RequireHTTPS: requireHTTPS, Log: log, Now: r.now,
+		AdminKey: adminKey, AttentionGrace: time.Minute,
 	})
 	return r
 }
@@ -392,5 +395,83 @@ func TestFinishOverHTTP(t *testing.T) {
 	}
 	if code, _ := r.call("POST", path, "", `{"result":"completed"}`); code != 401 {
 		t.Fatalf("no key: %d", code)
+	}
+}
+
+func TestTheReportNeedsTheAdminKeyAndListsWhatAPersonMustLookAt(t *testing.T) {
+	r := newRig(t, false)
+	if code, c := r.call("GET", "/v1/report/attention", "", ""); code != 401 || c["error"] != "unauthorized" {
+		t.Fatalf("no key: %d %v", code, c)
+	}
+	if code, _ := r.call("GET", "/v1/report/attention", "", "", "X-Admin-Key", key1); code != 401 {
+		t.Fatalf("a dispenser's key must not open the report: %d", code)
+	}
+	if code, c := r.call("GET", "/v1/report/attention", "", "", "X-Admin-Key", adminKey); code != 200 || c["count"].(float64) != 0 {
+		t.Fatalf("nothing to report yet: %d %v", code, c)
+	}
+
+	// paid, and nobody ever claims it
+	_, o := r.call("POST", "/v1/orders", key1, "")
+	id := o["id"].(string)
+	r.fake.SetState(id, "settlement")
+	r.add(5 * time.Second)
+	r.call("GET", "/v1/orders/"+id, key1, "")
+	r.add(30 * time.Second)
+	if _, c := r.call("GET", "/v1/report/attention", "", "", "X-Admin-Key", adminKey); c["count"].(float64) != 0 {
+		t.Fatalf("a fresh payment is given its grace: %v", c)
+	}
+	r.add(2 * time.Minute)
+	code, c := r.call("GET", "/v1/report/attention", "", "", "X-Admin-Key", adminKey)
+	list, _ := c["orders"].([]any)
+	if code != 200 || len(list) != 1 || c["amount"].(float64) != 2000 {
+		t.Fatalf("%d %v", code, c)
+	}
+	first := list[0].(map[string]any)
+	if first["id"] != id || first["reason"] != "paid_unused" || first["device_id"] != "fullfill-01" {
+		t.Fatalf("%v", first)
+	}
+
+	// a person closes the case
+	if code, _ := r.call("POST", "/v1/report/attention/"+id+"/resolve", "", ""); code != 401 {
+		t.Fatalf("closing a case needs the key too: %d", code)
+	}
+	if code, _ := r.call("POST", "/v1/report/attention/ff-unknown/resolve", "", "", "X-Admin-Key", adminKey); code != 404 {
+		t.Fatalf("%d", code)
+	}
+	if code, c := r.call("POST", "/v1/report/attention/"+id+"/resolve", "", "", "X-Admin-Key", adminKey); code != 200 || c["resolved"] != true {
+		t.Fatalf("%d %v", code, c)
+	}
+	if _, c := r.call("GET", "/v1/report/attention", "", "", "X-Admin-Key", adminKey); c["count"].(float64) != 0 {
+		t.Fatalf("a resolved case is gone: %v", c)
+	}
+}
+
+func TestWrongAdminKeysAreRateLimited(t *testing.T) {
+	r := newRig(t, false)
+	for i := 0; i < 10; i++ {
+		r.call("GET", "/v1/report/attention", "", "", "X-Admin-Key", "wrong")
+	}
+	if code, c := r.call("GET", "/v1/report/attention", "", "", "X-Admin-Key", adminKey); code != 429 || c["error"] != "rate_limited" {
+		t.Fatalf("a guessing client is blocked even with the right key: %d %v", code, c)
+	}
+}
+
+func TestWithoutAnAdminKeyThereIsNoReport(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	store, err := orders.OpenStore(t.TempDir(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := midtranstest.New(t, serverKey)
+	svc := orders.NewService(store, midtrans.New(false, serverKey).WithBaseURL(fake.URL), 2000, 5*time.Minute, log, time.Now)
+	h := api.New(api.Options{Service: svc, Devices: map[string]string{"fullfill-01": key1}, SignatureKeys: []string{serverKey}, Log: log, Now: time.Now})
+	for _, path := range []string{"/v1/report/attention"} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("X-Admin-Key", "")
+		h.ServeHTTP(w, req)
+		if w.Code != 404 && w.Code != 405 {
+			t.Fatalf("the report must not exist: %d", w.Code)
+		}
 	}
 }

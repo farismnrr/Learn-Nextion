@@ -401,3 +401,138 @@ func TestFinishRecordsHowAClaimedFillEnded(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+func reasons(r *rig, grace time.Duration) map[string]string {
+	out := map[string]string{}
+	for _, f := range r.svc.NeedsAttention(grace) {
+		out[f.ID] = f.Reason
+	}
+	return out
+}
+
+func TestNeedsAttentionListsWhatAPersonMustLookAt(t *testing.T) {
+	r := newRig(t)
+	pay := func(device string) orders.Order {
+		o, err := r.svc.Create(ctx, device)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.fake.SetState(o.ID, "settlement")
+		if _, err := r.svc.Sync(ctx, o.ID); err != nil {
+			t.Fatal(err)
+		}
+		return o
+	}
+	unused := pay("d1")
+	interrupted := pay("d2")
+	unreported := pay("d3")
+	fine := pay("d4")
+	open := r.create(t) // d1 again: its first order is paid, so this is a new open one
+	_ = open
+	for _, o := range []orders.Order{interrupted, unreported, fine} {
+		if _, _, err := r.svc.Claim(o.ID, "key-"+o.ID[len(o.ID)-6:]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := r.svc.Finish(interrupted.ID, "interrupted"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.svc.Finish(fine.ID, "completed"); err != nil {
+		t.Fatal(err)
+	}
+
+	got := reasons(r, 3*time.Minute)
+	if len(got) != 1 || got[interrupted.ID] != orders.ReasonInterrupted {
+		t.Fatalf("a paid order is given time to be used; only the interrupted one is a case at once: %v", got)
+	}
+	r.clock.add(4 * time.Minute)
+	got = reasons(r, 3*time.Minute)
+	want := map[string]string{
+		unused.ID: orders.ReasonPaidUnused, interrupted.ID: orders.ReasonInterrupted, unreported.ID: orders.ReasonFillUnreported,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %v want %v", got, want)
+	}
+	for id, why := range want {
+		if got[id] != why {
+			t.Fatalf("%s: got %q want %q (all: %v)", id, got[id], why, got)
+		}
+	}
+	flags := r.svc.NeedsAttention(3 * time.Minute)
+	for i := 1; i < len(flags); i++ {
+		if flags[i].Since.Before(flags[i-1].Since) {
+			t.Fatalf("oldest first: %+v", flags)
+		}
+	}
+}
+
+func TestAResolvedCaseLeavesTheList(t *testing.T) {
+	r := newRig(t)
+	o := r.create(t)
+	r.fake.SetState(o.ID, "settlement")
+	if _, err := r.svc.Sync(ctx, o.ID); err != nil {
+		t.Fatal(err)
+	}
+	r.clock.add(10 * time.Minute)
+	if len(r.svc.NeedsAttention(time.Minute)) != 1 {
+		t.Fatal("a paid order nobody used must be listed")
+	}
+	if _, err := r.svc.Resolve(o.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.svc.Resolve(o.ID); err != nil {
+		t.Fatalf("closing it twice is harmless: %v", err)
+	}
+	if len(r.svc.NeedsAttention(time.Minute)) != 0 {
+		t.Fatal("a resolved case is not listed again")
+	}
+	if _, err := r.svc.Resolve("ff-unknown"); !errors.Is(err, orders.ErrNotFound) {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestReconcileFindsAPaymentNobodyWatched(t *testing.T) {
+	r := newRig(t)
+	watched := r.create(t) // d1: its QR is never paid
+	paid, _ := r.svc.Create(ctx, "d2")
+	r.fake.SetState(paid.ID, "settlement") // the customer paid, the board never asked, no webhook came
+	r.fake.SetState(watched.ID, "expire")
+	if n := r.svc.Reconcile(ctx); n != 0 {
+		t.Fatalf("an order whose QR is still alive is left alone: %d", n)
+	}
+	r.clock.add(6 * time.Minute)
+	if n := r.svc.Reconcile(ctx); n != 2 {
+		t.Fatalf("both ran out unwatched: %d", n)
+	}
+	got, _ := r.svc.Get(ctx, paid.ID)
+	if got.Status != orders.Paid {
+		t.Fatalf("the unnoticed payment must turn paid: %+v", got)
+	}
+	r.clock.add(2 * time.Minute) // it is given its grace from the moment it was found
+	if got := reasons(r, time.Minute); got[paid.ID] != orders.ReasonPaidUnused {
+		t.Fatalf("and be listed for a person: %v", got)
+	}
+	if o, _ := r.svc.Get(ctx, watched.ID); o.Status != orders.Expired {
+		t.Fatalf("%+v", o)
+	}
+	if n := r.svc.Reconcile(ctx); n != 0 {
+		t.Fatalf("nothing is left to settle: %d", n)
+	}
+}
+
+func TestReconcileExpiresWhatMidtransCannotBeAskedAboutAnyMore(t *testing.T) {
+	r := newRig(t)
+	o := r.create(t)
+	r.fake.Down = true
+	r.clock.add(5*time.Minute + 10*time.Second)
+	if n := r.svc.Reconcile(ctx); n != 0 {
+		t.Fatalf("not yet past the grace: Midtrans might still take the money: %d", n)
+	}
+	r.clock.add(time.Minute)
+	if n := r.svc.Reconcile(ctx); n != 1 {
+		t.Fatalf("past the grace it can no longer be paid: %d", n)
+	}
+	if got, _ := r.svc.Get(ctx, o.ID); got.Status != orders.Expired {
+		t.Fatalf("%+v", got)
+	}
+}

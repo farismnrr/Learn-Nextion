@@ -40,6 +40,7 @@ type Order struct {
 	PaidAt        time.Time `json:"paid_at"`
 	ClaimedAt     time.Time `json:"claimed_at"`
 	FinishedAt    time.Time `json:"finished_at"`
+	ResolvedAt    time.Time `json:"resolved_at"`         // a person looked at it (refunded, or checked it) and closed the case
 	Result        string    `json:"result,omitempty"`    // how the fill ended, as the dispenser reported it: completed or interrupted
 	ClaimKey      string    `json:"claim_key,omitempty"` // the dispenser's Idempotency-Key of the claim that won
 }
@@ -145,4 +146,15 @@ func (s *Store) PendingFor(device string, now time.Time) (Order, bool) {
 		}
 	}
 	return Order{}, false
+}
+
+// All returns a copy of every order.
+func (s *Store) All() []Order {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Order, 0, len(s.byID))
+	for _, o := range s.byID {
+		out = append(out, *o)
+	}
+	return out
 }

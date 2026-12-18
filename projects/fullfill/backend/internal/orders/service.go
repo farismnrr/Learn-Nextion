@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -299,4 +300,97 @@ func (s *Service) Finish(id, result string) (Order, error) {
 		s.log.Info("order finished", "order", id, "result", result)
 	}
 	return o, refused
+}
+
+// Why an order needs a person.
+const (
+	ReasonPaidUnused     = "paid_unused"     // money came in, the dispenser never started: refund it
+	ReasonInterrupted    = "interrupted"     // the payment was used but the water did not run (a fault, a power cut)
+	ReasonFillUnreported = "fill_unreported" // claimed, and the dispenser never said how it ended
+)
+
+// Flag is one order that needs a person, and why.
+type Flag struct {
+	ID       string    `json:"id"`
+	DeviceID string    `json:"device_id"`
+	Amount   int64     `json:"amount"`
+	Status   Status    `json:"status"`
+	Reason   string    `json:"reason"`
+	Since    time.Time `json:"since"`
+	Result   string    `json:"result,omitempty"`
+}
+
+// NeedsAttention lists the orders a person should look at: the money is in but the customer got no
+// water, or nobody can tell. An order is given `grace` to take its normal course first (a paid order is
+// claimed within seconds, a fill takes a minute). Cases a person has closed (Resolve) are left out.
+func (s *Service) NeedsAttention(grace time.Duration) []Flag {
+	now := s.now()
+	var out []Flag
+	for _, o := range s.store.All() {
+		if !o.ResolvedAt.IsZero() {
+			continue
+		}
+		f := Flag{ID: o.ID, DeviceID: o.DeviceID, Amount: o.Amount, Status: o.Status, Result: o.Result}
+		switch {
+		case o.Status == Paid && now.Sub(o.PaidAt) >= grace:
+			f.Reason, f.Since = ReasonPaidUnused, o.PaidAt
+		case o.Status == Claimed && o.Result == "interrupted":
+			f.Reason, f.Since = ReasonInterrupted, o.FinishedAt
+		case o.Status == Claimed && o.FinishedAt.IsZero() && now.Sub(o.ClaimedAt) >= grace:
+			f.Reason, f.Since = ReasonFillUnreported, o.ClaimedAt
+		default:
+			continue
+		}
+		out = append(out, f)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Since.Before(out[j].Since) })
+	return out
+}
+
+// Reconcile asks Midtrans about every order whose QR ran out while it was still open here. Nobody may
+// have been watching it (the board lost power, the webhook never came): if the customer paid anyway the
+// order turns paid and shows up in NeedsAttention instead of staying open for ever. It returns how many
+// orders it settled one way or the other.
+func (s *Service) Reconcile(ctx context.Context) int {
+	now := s.now()
+	settled := 0
+	for _, o := range s.store.All() {
+		if o.Status != Pending || now.Before(o.ExpiresAt) {
+			continue
+		}
+		before := o.Status
+		got, err := s.Sync(ctx, o.ID)
+		switch {
+		case err != nil && now.After(o.ExpiresAt.Add(expiryGrace)):
+			// Midtrans cannot be asked, but it can no longer take money for this QR either
+			if u, _ := s.store.Update(o.ID, func(o *Order) bool {
+				if o.Status != Pending {
+					return false
+				}
+				o.Status = Expired
+				return true
+			}); u.Status != before {
+				settled++
+			}
+		case err == nil && got.Status != before:
+			settled++
+		}
+	}
+	return settled
+}
+
+// Resolve closes the case of an order a person dealt with.
+func (s *Service) Resolve(id string) (Order, error) {
+	now := s.now()
+	o, err := s.store.Update(id, func(o *Order) bool {
+		if !o.ResolvedAt.IsZero() {
+			return false
+		}
+		o.ResolvedAt = now
+		return true
+	})
+	if err == nil {
+		s.log.Info("order resolved", "order", id)
+	}
+	return o, err
 }

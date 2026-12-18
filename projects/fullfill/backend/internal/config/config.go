@@ -29,11 +29,13 @@ type Config struct {
 	PublicURL string
 	// Devices maps a dispenser id to its own secret. The dispenser sends the secret as
 	// X-Device-Key and the server learns who it is from the key, never from the request.
-	Devices      map[string]string
-	RequireHTTPS bool  // refuse requests the proxy says came in over plain http
-	PriceIDR     int64 // one fill of one tumbler; the server decides it, never the dispenser
-	OrderTTL     time.Duration
-	Midtrans     Midtrans
+	Devices        map[string]string
+	AdminKey       string        // lets an operator read the report of orders that need a person; empty turns it off
+	AttentionGrace time.Duration // how long a paid order may stay unused before it is reported
+	RequireHTTPS   bool          // refuse requests the proxy says came in over plain http
+	PriceIDR       int64         // one fill of one tumbler; the server decides it, never the dispenser
+	OrderTTL       time.Duration
+	Midtrans       Midtrans
 }
 
 // Load builds a Config from get (os.Getenv in production) and reports every problem at once.
@@ -78,6 +80,19 @@ func Load(get func(string) string) (Config, error) {
 	errs = append(errs, err)
 	c.Devices = devices
 	c.RequireHTTPS = get("REQUIRE_HTTPS") != "false"
+	if c.AdminKey = get("ADMIN_KEY"); c.AdminKey != "" && len(c.AdminKey) < 24 {
+		errs = append(errs, errors.New("ADMIN_KEY needs at least 24 characters (or leave it empty to turn the report off)"))
+	}
+	if c.AdminKey != "" {
+		for _, key := range c.Devices {
+			if key == c.AdminKey {
+				errs = append(errs, errors.New("ADMIN_KEY must not be the key of a dispenser"))
+			}
+		}
+	}
+	grace, err := intEnv(get, "ATTENTION_GRACE_MINUTES", 3, 0, 1440)
+	errs = append(errs, err)
+	c.AttentionGrace = time.Duration(grace) * time.Minute
 	return c, errors.Join(errs...)
 }
 

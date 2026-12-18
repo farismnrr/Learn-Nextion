@@ -23,12 +23,14 @@ import (
 
 // Options is everything the handler needs.
 type Options struct {
-	Service       *orders.Service
-	Devices       map[string]string // dispenser id -> key
-	SignatureKeys []string          // keys that may sign a Midtrans notification
-	RequireHTTPS  bool
-	Log           *slog.Logger
-	Now           func() time.Time
+	Service        *orders.Service
+	Devices        map[string]string // dispenser id -> key
+	SignatureKeys  []string          // keys that may sign a Midtrans notification
+	RequireHTTPS   bool
+	AdminKey       string        // opens the report of orders that need a person; empty: the report does not exist
+	AttentionGrace time.Duration // how long a paid order may stay unused before the report lists it
+	Log            *slog.Logger
+	Now            func() time.Time
 }
 
 type server struct {
@@ -51,6 +53,10 @@ func New(o Options) http.Handler {
 	mux.HandleFunc("POST /v1/orders/{id}/claim", s.device(s.claim))
 	mux.HandleFunc("POST /v1/orders/{id}/finish", s.device(s.finish))
 	mux.HandleFunc("POST /v1/midtrans/notification", s.notification)
+	if o.AdminKey != "" {
+		mux.HandleFunc("GET /v1/report/attention", s.admin(s.report))
+		mux.HandleFunc("POST /v1/report/attention/{id}/resolve", s.admin(s.resolve))
+	}
 	return s.wrap(mux)
 }
 
@@ -120,6 +126,55 @@ func (s *server) device(next func(http.ResponseWriter, *http.Request, string)) h
 		}
 		next(w, r, id)
 	}
+}
+
+// admin authenticates the operator by X-Admin-Key. It shares the wrong-key limiter with the dispensers.
+func (s *server) admin(next http.HandlerFunc) http.HandlerFunc {
+	want := sha256.Sum256([]byte(s.AdminKey))
+	return func(w http.ResponseWriter, r *http.Request) {
+		ip := clientIP(r)
+		if s.limiter.blocked(ip) {
+			w.Header().Set("Retry-After", "60")
+			fail(w, http.StatusTooManyRequests, "rate_limited", "too many wrong keys")
+			return
+		}
+		got := sha256.Sum256([]byte(r.Header.Get("X-Admin-Key")))
+		if subtle.ConstantTimeCompare(want[:], got[:]) != 1 {
+			s.limiter.fail(ip)
+			s.Log.Warn("wrong admin key", "ip", ip)
+			fail(w, http.StatusUnauthorized, "unauthorized", "missing or wrong X-Admin-Key")
+			return
+		}
+		next(w, r)
+	}
+}
+
+// report lists the orders a person should look at (paid but never used, used but not poured, claimed
+// but never reported). Orders whose QR ran out unwatched are asked about at Midtrans first, so a
+// payment nobody noticed shows up here.
+func (s *server) report(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	s.Service.Reconcile(ctx)
+	flags := s.Service.NeedsAttention(s.AttentionGrace)
+	if flags == nil {
+		flags = []orders.Flag{}
+	}
+	var total int64
+	for _, f := range flags {
+		total += f.Amount
+	}
+	writeJSON(w, 200, map[string]any{"count": len(flags), "amount": total, "orders": flags})
+}
+
+// resolve closes the case of one order once a person has dealt with it.
+func (s *server) resolve(w http.ResponseWriter, r *http.Request) {
+	o, err := s.Service.Resolve(r.PathValue("id"))
+	if err != nil {
+		s.problem(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"id": o.ID, "resolved": true})
 }
 
 // plainHTTP is true when the request came in over http before the proxy. Cloudflare says so in

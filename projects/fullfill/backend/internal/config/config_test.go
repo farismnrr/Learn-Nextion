@@ -122,3 +122,27 @@ func TestLoadDotEnv(t *testing.T) {
 		t.Fatal("a directory is not a readable file")
 	}
 }
+
+func TestAdminKeyIsOptionalButMustBeStrongAndSeparate(t *testing.T) {
+	if c, err := Load(env(base())); err != nil || c.AdminKey != "" || c.AttentionGrace != 3*time.Minute {
+		t.Fatalf("off by default: %+v %v", c, err)
+	}
+	m := base()
+	m["ADMIN_KEY"] = "admin-key-0123456789abcdefghij"
+	m["ATTENTION_GRACE_MINUTES"] = "10"
+	if c, err := Load(env(m)); err != nil || c.AdminKey != m["ADMIN_KEY"] || c.AttentionGrace != 10*time.Minute {
+		t.Fatalf("%+v %v", c, err)
+	}
+	m["ADMIN_KEY"] = "short"
+	if _, err := Load(env(m)); err == nil || !strings.Contains(err.Error(), "ADMIN_KEY") {
+		t.Fatalf("a short key is refused: %v", err)
+	}
+	m["ADMIN_KEY"] = goodKey
+	if _, err := Load(env(m)); err == nil || !strings.Contains(err.Error(), "dispenser") {
+		t.Fatalf("the operator key must differ from a dispenser's: %v", err)
+	}
+	m["ADMIN_KEY"], m["ATTENTION_GRACE_MINUTES"] = "admin-key-0123456789abcdefghij", "x"
+	if _, err := Load(env(m)); err == nil || !strings.Contains(err.Error(), "ATTENTION_GRACE_MINUTES") {
+		t.Fatalf("%v", err)
+	}
+}

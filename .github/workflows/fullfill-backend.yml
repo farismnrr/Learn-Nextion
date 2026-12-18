@@ -2,9 +2,9 @@ name: FullFill backend
 
 on:
   push:
-    paths: ["projects/fullfill/backend/**", ".github/workflows/fullfill-backend.yml"]
+    paths: ["projects/fullfill/backend/**", "projects/fullfill/esp32/contract/**", "projects/fullfill/esp32/lib/payclient/**", "projects/fullfill/esp32/lib/qrcode/**", "projects/fullfill/esp32/lib/txsim/**", ".github/workflows/fullfill-backend.yml"]
   pull_request:
-    paths: ["projects/fullfill/backend/**", ".github/workflows/fullfill-backend.yml"]
+    paths: ["projects/fullfill/backend/**", "projects/fullfill/esp32/contract/**", "projects/fullfill/esp32/lib/payclient/**", "projects/fullfill/esp32/lib/qrcode/**", "projects/fullfill/esp32/lib/txsim/**", ".github/workflows/fullfill-backend.yml"]
 
 permissions:
   contents: read
@@ -24,3 +24,23 @@ jobs:
       - run: go vet ./...
       - run: go test -race -cover ./...
       - run: CGO_ENABLED=0 go build -trimpath -o /dev/null .
+
+  # The firmware's own payment client, compiled for the computer, against this backend's real handlers
+  # (fake Midtrans behind them): the one place where the wire format of one meets the parsing of the other.
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: projects/fullfill/backend/go.mod
+      - name: Build the firmware's client as a program
+        working-directory: projects/fullfill/esp32
+        run: >
+          g++ -std=c++17 -Wall -Wextra -Werror
+          -I lib/payclient/src -I lib/qrcode/src -I lib/txsim/src
+          contract/harness.cpp lib/payclient/src/payclient.cpp lib/qrcode/src/qrcode.cpp lib/txsim/src/txsim.cpp
+          -o "$RUNNER_TEMP/harness" -lpthread
+      - name: Contract tests
+        working-directory: projects/fullfill/backend
+        run: FULLFILL_HARNESS="$RUNNER_TEMP/harness" go test -count=1 -v ./internal/contract
