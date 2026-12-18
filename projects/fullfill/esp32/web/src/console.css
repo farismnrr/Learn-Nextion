@@ -58,16 +58,38 @@ h3{font-size:15px;font-weight:500;color:var(--muted)}
 #steps li::before{content:"";position:absolute;left:12px;top:32px;bottom:-4px;width:2px;background:var(--border)}
 #steps li:last-child::before{display:none}
 #steps li[data-state=done]::before{background:var(--green)}
-#steps .n{display:grid;place-items:center;flex:none;width:25px;height:25px;margin-top:2px;border:1px solid var(--border);border-radius:50%;background:var(--surface);color:var(--muted);font-size:12px;font-weight:600;z-index:1}
+#steps .n{transition:background .35s,border-color .35s,color .35s;display:grid;place-items:center;flex:none;width:25px;height:25px;margin-top:2px;border:1px solid var(--border);border-radius:50%;background:var(--surface);color:var(--muted);font-size:12px;font-weight:600;z-index:1}
 #steps b{display:block;font-size:14px;color:var(--muted)}
 #steps small{color:var(--muted);font-size:12px}
 #steps li[data-state=done] .n{border-color:var(--green);background:var(--green);color:var(--on)}
 #steps li[data-state=done] b,#steps li[data-state=active] b{color:var(--text)}
+#steps li{transition:background .35s}
 #steps li[data-state=active]{margin-left:-8px;padding-left:8px;background:var(--selected)}
 #steps li[data-state=active] .n{border-color:var(--primary);background:var(--primary);color:var(--on)}
 
-.scene{grid-area:scene;padding:14px;overflow:hidden}
+.scene{grid-area:scene;display:grid;padding:14px;overflow:hidden}
+.layer{grid-area:1/1;transition:opacity .55s ease}
+.layer.enter{opacity:0}
 .scene svg{display:block;width:100%;height:auto;border-radius:8px}
+/* the water: it grows from the tap, shines as it falls, drips, and rings where it lands */
+.scene .stream{stroke-dasharray:46;animation:grow .5s ease-out both,pulse calc(.7s/var(--pwm,1)) ease-in-out .5s infinite alternate}
+.scene .shine{stroke-dasharray:6 8;animation:flow calc(.5s/var(--pwm,1)) linear infinite}
+.scene .splash{transform-box:fill-box;transform-origin:center;animation:splash .45s ease-in-out infinite alternate}
+.scene .ripple{transform-box:fill-box;transform-origin:center;opacity:0;animation:ripple 1s ease-out infinite}
+.scene .ripple.r2{animation-delay:.5s}
+.scene .drip{opacity:0;animation:drip calc(.8s/var(--pwm,1)) ease-in infinite}
+.scene .drip.d2{animation-delay:.4s}
+@keyframes grow{from{stroke-dashoffset:46}to{stroke-dashoffset:0}}
+@keyframes pulse{from{stroke-width:3.1}to{stroke-width:3.9}}
+@keyframes flow{to{stroke-dashoffset:-14}}
+@keyframes splash{from{transform:scale(.7)}to{transform:scale(1.5)}}
+@keyframes ripple{from{transform:scale(.4);opacity:.9}to{transform:scale(2.4);opacity:0}}
+@keyframes drip{0%{transform:translateY(0);opacity:0}15%{opacity:.9}100%{transform:translateY(32px);opacity:0}}
+@media(prefers-reduced-motion:reduce){
+.layer{transition:none}
+.scene .stream,.scene .shine,.scene .splash,.scene .ripple,.scene .drip{animation:none}
+.scene .ripple,.scene .drip{display:none}
+}
 
 .status{grid-area:status;padding:18px 20px}
 .status h2{margin-bottom:12px}
@@ -76,6 +98,7 @@ dl>div{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
 .status dt{color:var(--muted)}
 dd{font-weight:650;text-align:right;overflow-wrap:anywhere}
 .status dd{font-size:17px}
+#valve{transition:color .3s}
 #valve.run{color:var(--primary)}
 .pwm{display:flex;justify-content:space-between;margin:14px 0 6px;font-weight:500}
 .pwm span+span{color:var(--muted)}

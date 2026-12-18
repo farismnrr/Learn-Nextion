@@ -15,6 +15,7 @@ import gzip
 import hashlib
 import json
 import pathlib
+import re
 import sys
 
 try:
@@ -35,13 +36,41 @@ def fill(page, key, value):
     return page.replace(mark, value)
 
 
+def tag(svg, key):
+    """Marks the parts of a scene the page moves: the stream while pouring, the water level in the
+    tumbler and on the small screen (while pouring and paused). A scene that no longer has them
+    fails the build, so a redrawn one cannot silently lose its animation."""
+    def put(pattern, replacement, count=1):
+        nonlocal svg
+        svg, n = re.subn(pattern, replacement, svg)
+        assert n == count, f"{key}: {pattern!r} matched {n} times, not {count}"
+
+    if key in ("dispensing", "pause"):
+        put(r'<rect (x="-15" y="[\d.-]+" width="30" height="[\d.]+" rx="3" fill="url\(#water\)")',
+            r'<rect class="lvl-rect" \1')
+        put(r'(class="lvl-rect"[^>]*/>)<path (d="M-15 [^"]*")', r'\1<path class="lvl-wave" \2')
+        put(r'<text (x="44" y="260"[^>]*>)(\d+%)</text>', r'<text class="scr-pct" \1\2</text>')
+        put(r'<text (x="50" y="306"[^>]*>)(\d+ / \d+ ml)</text>', r'<text class="scr-ml" \1\2</text>')
+        put(r'(<rect x="50" y="332" width="344"[^>]*/>)<rect (x="50" y="332" width="[\d.]+")', r'\1<rect class="scr-bar" \2')
+    if key == "dispensing":
+        put(r'<path (d="M233 330C231 344 235 355 233 369")', r'<path class="stream" \1')
+        put(r'<path (d="M233 331V369")', r'<path class="shine" \1')
+        put(r'<circle (cx="233" cy="368" r="2")', r'<circle class="splash" \1')
+        put(r'</svg>$', '<ellipse class="ripple" cx="233" cy="369" rx="5" ry="1.6" fill="none" stroke="#C1F1FA" stroke-width="1"/>'
+            '<ellipse class="ripple r2" cx="233" cy="369" rx="5" ry="1.6" fill="none" stroke="#C1F1FA" stroke-width="1"/>'
+            '<circle class="drip" cx="233" cy="338" r="1.4" fill="#C1F1FA"/>'
+            '<circle class="drip d2" cx="233" cy="338" r="1.1" fill="#C1F1FA"/></svg>')
+    return svg
+
+
 def scenes():
     """{theme: {state key: svg}}: one scene is mounted at a time, so their gradient ids never meet."""
     out = {}
     for theme in THEMES:
         out[theme] = {}
         for file in sorted((WEB / "art" / "scenes" / theme).glob("*.svg")):
-            out[theme][file.stem.split("-", 1)[1]] = file.read_text().strip()
+            key = file.stem.split("-", 1)[1]
+            out[theme][key] = tag(file.read_text().strip(), key)
     # inside a script tag, "<" must not start a tag or a comment
     return json.dumps(out, separators=(",", ":")).replace("<", "\\u003c")
 

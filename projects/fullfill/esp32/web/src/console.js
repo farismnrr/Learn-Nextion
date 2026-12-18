@@ -79,11 +79,56 @@ async function status(){
 let last=null;
 const rupiah=n=>'Rp '+n.toLocaleString('id-ID');
 
+// A new scene fades in over the old one, which goes once it is covered. The ids in each
+// drawing get their own prefix, so the two never share a gradient.
+let layers=0;
+const prefixed=(svg,prefix)=>svg.replace(/(id="|url\(#)/g,'$1'+prefix);
+function mount(svg){
+  const host=$('scene'), old=[...host.children], layer=document.createElement('div');
+  layer.className='layer';
+  layer.innerHTML=prefixed(svg,'s'+(++layers)+'-');   // our own artwork
+  host.append(layer);
+  if(!old.length)return;   // the first scene has nothing to fade over
+  layer.classList.add('enter');
+  requestAnimationFrame(()=>requestAnimationFrame(()=>layer.classList.remove('enter')));
+  setTimeout(()=>old.forEach(o=>o.remove()),650);
+}
+
+// The water in the tumbler and on the small screen follows the readings, a second at a time.
+const calm=matchMedia('(prefers-reduced-motion: reduce)');
+let shown=null, frame=0;
+function fillTo(p){
+  const layer=$('scene').lastElementChild, rect=layer.querySelector('.lvl-rect');
+  const height=94*p, y=-14-height;   // the inside of the tumbler is 94 high
+  rect.setAttribute('y',y);rect.setAttribute('height',height);
+  layer.querySelector('.lvl-wave').setAttribute('d',`M-15 ${y}Q-5 ${y-4} 2 ${y}T15 ${y}`);
+  layer.querySelector('.scr-pct').textContent=Math.round(100*p)+'%';
+  layer.querySelector('.scr-bar').setAttribute('width',344*p);
+}
+function pour(t){
+  const layer=$('scene').lastElementChild;
+  if(!layer.querySelector('.lvl-rect')){shown=null;return}
+  layer.querySelector('.scr-ml').textContent=`${t.water} / ${t.target} ml`;
+  const to=t.water/t.target;   // only the pouring and paused scenes get here, and they have a target
+  cancelAnimationFrame(frame);
+  if(shown===null||calm.matches){shown=to;return fillTo(to)}
+  const from=shown, start=performance.now();
+  const step=now=>{
+    const k=Math.min(1,(now-start)/1000);
+    shown=from+(to-from)*k;fillTo(shown);
+    if(k<1)frame=requestAnimationFrame(step);
+  };
+  frame=requestAnimationFrame(step);
+}
+
 function showScene(t){
-  const key=document.documentElement.dataset.theme+'/'+t.key;
-  if(key===sceneKey)return;
-  sceneKey=key;
-  $('scene').innerHTML=SCENES[document.documentElement.dataset.theme][t.key];   // our own artwork, one at a time
+  const theme=document.documentElement.dataset.theme, key=theme+'/'+t.key;
+  if(key!==sceneKey){
+    mount(SCENES[theme][t.key]);
+    sceneKey=key;shown=null;
+  }
+  $('scene').style.setProperty('--pwm',Math.max(t.pwm,60)/255);   // a slower pump, a slower stream
+  pour(t);
 }
 
 function transaction(t){

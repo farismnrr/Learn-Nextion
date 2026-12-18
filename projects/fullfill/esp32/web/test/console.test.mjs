@@ -261,20 +261,60 @@ test('a board that does not answer is shown as unreachable', async () => {
 
 /* ── water page ──────────────────────────────────────────────────── */
 
+const settled = page => page.waitForFunction(() => document.querySelectorAll('#scene .layer').length === 1);
+const drawing = page => page.$eval('#scene', e => e.innerHTML.replace(/s\d+-/g, ''));   // without the per-mount id prefix
+
 test('every state shows its own scene, in both themes, one at a time', async () => {
   for (const scheme of ['dark', 'light']) {
     const page = await open(1440, scheme);
     const seen = new Set();
     for (let n = 0; n < KEYS.length; n++) {
       await show(page, state(n));
-      assert.equal(await page.locator('#scene > svg').count(), 1, `${scheme} ${KEYS[n]}`);
-      seen.add(await page.$eval('#scene', e => e.innerHTML));
+      await settled(page);
+      assert.equal(await page.locator('#scene > .layer > svg').count(), 1, `${scheme} ${KEYS[n]}`);
+      seen.add(await drawing(page));
     }
     assert.equal(seen.size, KEYS.length, scheme);   // 13 different drawings
     await page.click('#theme');
-    const other = await page.$eval('#scene', e => e.innerHTML);
-    assert.equal(seen.has(other), false);            // the scene follows the theme
+    await settled(page);
+    assert.equal(seen.has(await drawing(page)), false);            // the scene follows the theme
   }
+});
+
+test('a new scene fades in over the old one instead of replacing it at once', async () => {
+  const page = await open();
+  await show(page, state(6, { water: 100, target: 300, pwm: 255 }));
+  await settled(page);
+  await show(page, state(7));
+  const during = await page.$$eval('#scene .layer', l => l.map(e => e.classList.contains('enter')));
+  assert.equal(during.length >= 1, true);              // never an empty frame
+  await settled(page);                                 // the old one goes once it is covered
+  assert.equal(await page.locator('#scene .layer').count(), 1);
+  assert.equal(await page.locator('#scene .layer.enter').count(), 0);
+});
+
+test('while pouring, the water rises, the stream runs and a slower pump slows it', async () => {
+  const page = await open();
+  await show(page, state(6, { water: 60, target: 300, pwm: 255, valve: 'NORMAL' }));
+  await settled(page);
+  const level = () => page.$eval('.lvl-rect', e => Number(e.getAttribute('height')));
+  await page.waitForFunction(() => Math.abs(Number(document.querySelector('.lvl-rect').getAttribute('height')) - 94 * 0.2) < 0.5);
+  assert.equal(await page.locator('.stream').count(), 1);
+  assert.equal(await page.$eval('.scr-ml', e => e.textContent), '60 / 300 ml');
+  await show(page, state(6, { water: 240, target: 300, pwm: 180, valve: 'SLOW' }));
+  await page.waitForFunction(() => Math.abs(Number(document.querySelector('.lvl-rect').getAttribute('height')) - 94 * 0.8) < 0.5);
+  assert.equal(await page.$eval('.scr-pct', e => e.textContent), '80%');
+  assert.equal(await page.$eval('#scene', e => e.style.getPropertyValue('--pwm')), String(180 / 255));
+  assert.ok(await level() > 70);
+});
+
+test('with reduced motion the water level jumps and nothing loops', async () => {
+  const page = await open();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await show(page, state(6, { water: 150, target: 300, pwm: 255 }));
+  await settled(page);
+  assert.equal(await page.$eval('.lvl-rect', e => Number(e.getAttribute('height'))), 47);
+  assert.equal(await page.$eval('.stream', e => getComputedStyle(e).animationName), 'none');
 });
 
 test('the steps show what is done, what is next and what is finished', async () => {
