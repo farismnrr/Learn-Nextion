@@ -1,0 +1,11 @@
+# Caddy gets the HTTPS certificate for the domain by itself and passes the requests on.
+# The backend listens on 127.0.0.1:8080 only, so nothing reaches it except through here.
+#
+# If app.farismunir.my.id already serves something else, keep that site block and add
+# these two handles inside it instead of a second block.
+app.farismunir.my.id {
+	@fullfill path /healthz /v1/orders /v1/orders/* /v1/midtrans/*
+	handle @fullfill {
+		reverse_proxy 127.0.0.1:8080
+	}
+}

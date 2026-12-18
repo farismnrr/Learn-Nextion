@@ -1,0 +1,32 @@
+# /etc/systemd/system/fullfill-backend.service
+[Unit]
+Description=FullFill payment backend
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/opt/fullfill-backend/fullfill-backend
+# The settings and keys live here, readable by root only (chmod 600).
+EnvironmentFile=/etc/fullfill-backend.env
+# State goes to /var/lib/fullfill-backend, owned by a throwaway user.
+DynamicUser=yes
+StateDirectory=fullfill-backend
+Environment=DATA_DIR=/var/lib/fullfill-backend
+Restart=on-failure
+RestartSec=3
+
+# Nothing here needs more than the network and its own data directory.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target

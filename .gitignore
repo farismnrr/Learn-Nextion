@@ -26,3 +26,8 @@ projects/fullfill/esp32/src/tls_cert.h
 .coverage*
 !.coveragerc
 projects/fullfill/esp32/web/coverage/
+
+# fullfill backend: real keys, order data and release builds stay local
+projects/fullfill/backend/.env
+projects/fullfill/backend/data/
+projects/fullfill/backend/dist/

@@ -1,0 +1,303 @@
+package api_test
+
+import (
+	"crypto/sha512"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/farismnrr/Learn-Nextion/projects/fullfill/backend/internal/api"
+	"github.com/farismnrr/Learn-Nextion/projects/fullfill/backend/internal/midtrans"
+	"github.com/farismnrr/Learn-Nextion/projects/fullfill/backend/internal/midtranstest"
+	"github.com/farismnrr/Learn-Nextion/projects/fullfill/backend/internal/orders"
+)
+
+const (
+	serverKey = "SB-Mid-server-test"
+	sigKey    = "SB-Mid-server-second"
+	key1      = "0123456789abcdef0123456789abcdef"
+	key2      = "fedcba9876543210fedcba9876543210"
+)
+
+type rig struct {
+	h    http.Handler
+	fake *midtranstest.Fake
+	mu   sync.Mutex
+	t    time.Time
+}
+
+func (r *rig) now() time.Time { r.mu.Lock(); defer r.mu.Unlock(); return r.t }
+func (r *rig) add(d time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.t = r.t.Add(d)
+}
+
+func newRig(t *testing.T, requireHTTPS bool) *rig {
+	t.Helper()
+	r := &rig{t: time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC), fake: midtranstest.New(t, serverKey)}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	store, err := orders.OpenStore(t.TempDir(), r.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := midtrans.New(false, serverKey).WithBaseURL(r.fake.URL)
+	svc := orders.NewService(store, gw, 2000, 5*time.Minute, log, r.now)
+	r.h = api.New(api.Options{
+		Service: svc, Devices: map[string]string{"fullfill-01": key1, "fullfill-02": key2},
+		SignatureKeys: []string{serverKey, sigKey}, RequireHTTPS: requireHTTPS, Log: log, Now: r.now,
+	})
+	return r
+}
+
+func (r *rig) call(method, path, key, body string, hdr ...string) (int, map[string]any) {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.RemoteAddr = "203.0.113.9:4000"
+	if key != "" {
+		req.Header.Set("X-Device-Key", key)
+	}
+	for i := 0; i+1 < len(hdr); i += 2 {
+		req.Header.Set(hdr[i], hdr[i+1])
+	}
+	w := httptest.NewRecorder()
+	r.h.ServeHTTP(w, req)
+	var out map[string]any
+	_ = json.Unmarshal(w.Body.Bytes(), &out)
+	return w.Code, out
+}
+
+func sign(order, code, gross, k string) string {
+	sum := sha512.Sum512([]byte(order + code + gross + k))
+	return hex.EncodeToString(sum[:])
+}
+
+func notify(order, gross, k string) string {
+	b, _ := json.Marshal(map[string]string{
+		"order_id": order, "status_code": "200", "gross_amount": gross, "signature_key": sign(order, "200", gross, k),
+		"transaction_status": "settlement", "extra": "ignored",
+	})
+	return string(b)
+}
+
+func TestHealthIsOpenAndEmpty(t *testing.T) {
+	r := newRig(t, true)
+	code, body := r.call("GET", "/healthz", "", "", "X-Forwarded-Proto", "http")
+	if code != 200 || body["ok"] != true || len(body) != 1 {
+		t.Fatalf("%d %v", code, body)
+	}
+}
+
+func TestEveryOrderRouteNeedsAKey(t *testing.T) {
+	for _, c := range [][2]string{{"POST", "/v1/orders"}, {"GET", "/v1/orders/x"}, {"POST", "/v1/orders/x/cancel"}, {"POST", "/v1/orders/x/claim"}} {
+		r := newRig(t, false) // a fresh rig per route: three wrong keys each, under the limit
+		for _, key := range []string{"", "wrong", key1 + "x"} {
+			if code, _ := r.call(c[0], c[1], key, ""); code != 401 {
+				t.Errorf("%s %s with key %q: %d, want 401", c[0], c[1], key, code)
+			}
+		}
+	}
+}
+
+func TestWrongKeysAreRateLimited(t *testing.T) {
+	r := newRig(t, false)
+	for i := 0; i < 10; i++ {
+		if code, _ := r.call("POST", "/v1/orders", "wrong", ""); code != 401 {
+			t.Fatalf("try %d: %d", i, code)
+		}
+	}
+	if code, _ := r.call("POST", "/v1/orders", key1, ""); code != 429 {
+		t.Fatalf("even the right key is refused while the address is blocked, got %d", code)
+	}
+	if code, _ := r.call("POST", "/v1/orders", key1, "", "X-Forwarded-For", "198.51.100.1"); code != 429 {
+		t.Fatal("X-Forwarded-For must not unblock an address that is not a local proxy")
+	}
+	r.add(61 * time.Second)
+	if code, _ := r.call("POST", "/v1/orders", key1, ""); code != 201 {
+		t.Fatalf("the block must lift after a minute, got %d", code)
+	}
+}
+
+func TestProxyAddressIsUsedForTheLimit(t *testing.T) {
+	r := newRig(t, false)
+	call := func(key, ip string) int {
+		req := httptest.NewRequest("POST", "/v1/orders", nil)
+		req.RemoteAddr = "127.0.0.1:5000"
+		req.Header.Set("X-Device-Key", key)
+		req.Header.Set("X-Forwarded-For", ip+", 10.0.0.1")
+		w := httptest.NewRecorder()
+		r.h.ServeHTTP(w, req)
+		return w.Code
+	}
+	for i := 0; i < 10; i++ {
+		call("wrong", "198.51.100.7")
+	}
+	if call(key1, "198.51.100.7") != 429 {
+		t.Fatal("the real client behind the proxy must be blocked")
+	}
+	if call(key1, "198.51.100.8") != 201 {
+		t.Fatal("other clients must not be blocked with it")
+	}
+}
+
+func TestHTTPSOnly(t *testing.T) {
+	r := newRig(t, true)
+	if code, body := r.call("POST", "/v1/orders", key1, "", "X-Forwarded-Proto", "http"); code != 403 || body["error"] != "https_only" {
+		t.Fatalf("%d %v", code, body)
+	}
+	if code, _ := r.call("POST", "/v1/orders", key1, "", "X-Forwarded-Proto", "https"); code != 201 {
+		t.Fatalf("got %d", code)
+	}
+}
+
+func TestPaymentFlow(t *testing.T) {
+	r := newRig(t, false)
+	code, o := r.call("POST", "/v1/orders", key1, "")
+	if code != 201 || o["status"] != "pending" || o["amount"] != float64(2000) || o["currency"] != "IDR" {
+		t.Fatalf("%d %v", code, o)
+	}
+	id := o["id"].(string)
+	if !strings.HasPrefix(o["qr_string"].(string), "0002") || o["expires_in"].(float64) < 290 {
+		t.Fatalf("the dispenser needs the QR text and the time left: %v", o)
+	}
+	if _, again := r.call("POST", "/v1/orders", key1, ""); again["id"] != id {
+		t.Fatal("a retry must return the same order")
+	}
+
+	r.add(5 * time.Second)
+	if _, got := r.call("GET", "/v1/orders/"+id, key1, ""); got["status"] != "pending" {
+		t.Fatalf("%v", got)
+	}
+	if code, _ := r.call("POST", "/v1/orders/"+id+"/claim", key1, ""); code != 409 {
+		t.Fatalf("claiming before paying must be refused, got %d", code)
+	}
+
+	r.fake.SetState(id, "settlement")
+	r.add(5 * time.Second)
+	_, paid := r.call("GET", "/v1/orders/"+id, key1, "")
+	if paid["status"] != "paid" || paid["paid_at"] == nil || paid["qr_string"] != nil {
+		t.Fatalf("a paid order shows no QR: %v", paid)
+	}
+	if code, c := r.call("POST", "/v1/orders/"+id+"/claim", key1, ""); code != 200 || c["status"] != "claimed" {
+		t.Fatalf("%d %v", code, c)
+	}
+	if code, c := r.call("POST", "/v1/orders/"+id+"/claim", key1, ""); code != 409 || c["error"] != "already_claimed" {
+		t.Fatalf("%d %v", code, c)
+	}
+	if code, c := r.call("POST", "/v1/orders/"+id+"/cancel", key1, ""); code != 409 || c["error"] != "cannot_cancel" {
+		t.Fatalf("%d %v", code, c)
+	}
+}
+
+func TestOneDispenserCannotTouchAnothersOrder(t *testing.T) {
+	r := newRig(t, false)
+	_, o := r.call("POST", "/v1/orders", key1, "")
+	id := o["id"].(string)
+	r.fake.SetState(id, "settlement")
+	r.add(5 * time.Second)
+	for _, c := range [][2]string{{"GET", ""}, {"POST", "/cancel"}, {"POST", "/claim"}} {
+		if code, _ := r.call(c[0], "/v1/orders/"+id+c[1], key2, ""); code != 404 {
+			t.Errorf("%s%s with another dispenser's key: %d, want 404", c[0], c[1], code)
+		}
+	}
+	if _, mine := r.call("GET", "/v1/orders/"+id, key1, ""); mine["status"] != "paid" {
+		t.Fatalf("the other dispenser's attempts must have changed nothing: %v", mine)
+	}
+	if code, _ := r.call("POST", "/v1/orders/"+id+"/claim", key1, ""); code != 200 {
+		t.Fatalf("the owner can still claim it, got %d", code)
+	}
+	if _, b := r.call("POST", "/v1/orders", key2, ""); b["id"] == id {
+		t.Fatal("the second dispenser must get its own order")
+	}
+}
+
+func TestCancel(t *testing.T) {
+	r := newRig(t, false)
+	_, o := r.call("POST", "/v1/orders", key1, "")
+	code, c := r.call("POST", "/v1/orders/"+o["id"].(string)+"/cancel", key1, "")
+	if code != 200 || c["status"] != "canceled" {
+		t.Fatalf("%d %v", code, c)
+	}
+	if code, _ := r.call("GET", "/v1/orders/ff-missing", key1, ""); code != 404 {
+		t.Fatalf("got %d", code)
+	}
+}
+
+func TestGatewayFailureIsABadGateway(t *testing.T) {
+	r := newRig(t, false)
+	r.fake.FailCharge = true
+	if code, b := r.call("POST", "/v1/orders", key1, ""); code != 502 || b["error"] != "upstream" {
+		t.Fatalf("%d %v", code, b)
+	}
+}
+
+func TestWebhook(t *testing.T) {
+	r := newRig(t, true)
+	_, o := r.call("POST", "/v1/orders", key1, "")
+	id := o["id"].(string)
+
+	if code, _ := r.call("POST", "/v1/midtrans/notification", "", notify(id, "2000.00", "SB-Mid-server-forged")); code != 403 {
+		t.Fatalf("a forged signature must be refused, got %d", code)
+	}
+	if _, got := r.call("GET", "/v1/orders/"+id, key1, ""); got["status"] != "pending" {
+		t.Fatal("a forged notification must change nothing")
+	}
+	// Signed correctly but Midtrans says it is not paid: the body is not trusted.
+	if code, _ := r.call("POST", "/v1/midtrans/notification", "", notify(id, "2000.00", serverKey)); code != 200 {
+		t.Fatalf("got %d", code)
+	}
+	if _, got := r.call("GET", "/v1/orders/"+id, key1, ""); got["status"] != "pending" {
+		t.Fatal("a notification only makes us ask Midtrans, which says pending")
+	}
+	r.fake.SetState(id, "settlement")
+	// The webhook cannot send X-Device-Key and does not come through the proxy as https only
+	// matters for device routes: Midtrans posts over https, so the header says so.
+	if code, _ := r.call("POST", "/v1/midtrans/notification", "", notify(id, "2000.00", sigKey), "X-Forwarded-Proto", "https"); code != 200 {
+		t.Fatalf("the second key may sign too, got %d", code)
+	}
+	r.add(time.Second)
+	if _, got := r.call("GET", "/v1/orders/"+id, key1, ""); got["status"] != "paid" {
+		t.Fatalf("%v", got)
+	}
+}
+
+func TestWebhookEdgeCases(t *testing.T) {
+	r := newRig(t, false)
+	if code, _ := r.call("POST", "/v1/midtrans/notification", "", "not json"); code != 400 {
+		t.Fatalf("got %d", code)
+	}
+	if code, _ := r.call("POST", "/v1/midtrans/notification", "", `{"order_id":""}`); code != 400 {
+		t.Fatalf("got %d", code)
+	}
+	if code, _ := r.call("POST", "/v1/midtrans/notification", "", notify("ff-unknown", "1.00", serverKey)); code != 200 {
+		t.Fatalf("Midtrans' own test notifications must be answered, got %d", code)
+	}
+	_, o := r.call("POST", "/v1/orders", key1, "")
+	id := o["id"].(string)
+	r.fake.SetAmount(id, 1)
+	r.fake.SetState(id, "settlement")
+	if code, _ := r.call("POST", "/v1/midtrans/notification", "", notify(id, "1.00", serverKey)); code != 200 {
+		t.Fatalf("a mismatch is answered (and logged), got %d", code)
+	}
+	r.add(5 * time.Second)
+	if _, got := r.call("GET", "/v1/orders/"+id, key1, ""); got["status"] != "pending" {
+		t.Fatalf("a short payment must not count: %v", got)
+	}
+	r.fake.Down = true
+	if code, _ := r.call("POST", "/v1/midtrans/notification", "", notify(id, "1.00", serverKey)); code != 502 {
+		t.Fatalf("Midtrans down must give a retryable error, got %d", code)
+	}
+}
+
+func TestBodyIsLimited(t *testing.T) {
+	r := newRig(t, false)
+	if code, _ := r.call("POST", "/v1/midtrans/notification", "", strings.Repeat("x", 100<<10)); code != 400 {
+		t.Fatalf("an oversized body must be refused, got %d", code)
+	}
+}

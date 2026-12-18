@@ -1,0 +1,106 @@
+# FullFill backend
+
+A small Go service (standard library only) that makes real **QRIS** payments at Midtrans for the
+dispensers and tells them when a QR was really paid. The ESP32 never holds the Midtrans key: it
+only talks to this service, and only with its own device key.
+
+```
+ESP32 ──https, X-Device-Key──▶ this service ──server key──▶ Midtrans
+                                      ▲                         │
+                                      └──── webhook ────────────┘
+```
+
+## How a payment goes
+
+1. `POST /v1/orders` → `201` with `id`, `qr_string` (draw it as a QR code), `expires_in`.
+   The price comes from the server (`PRICE_IDR`), never from the dispenser. A retry returns the
+   same open order, so a flaky link cannot create two QRs.
+2. The dispenser polls `GET /v1/orders/{id}` every ~2 s. `status` goes `pending` → `paid`
+   (or `expired`, `canceled`, `failed`).
+3. When `paid`, `POST /v1/orders/{id}/claim` **right before opening the valve**. It succeeds
+   once; a second claim gets `409 already_claimed`. A reboot or a replayed request can therefore
+   never fill twice for one payment.
+4. `POST /v1/orders/{id}/cancel` withdraws an open QR (customer left). A paid order cannot be
+   cancelled (`409`).
+
+Errors are `{"error": "<code>", "message": "..."}`: `401 unauthorized`, `404 not_found`,
+`409 not_paid | already_claimed | cannot_cancel`, `429 rate_limited`, `502 upstream`.
+
+## Security
+
+- **Nothing is public except two doors.** Every `/v1/orders…` call needs `X-Device-Key`.
+  `/healthz` answers `{"ok":true}` and nothing else. `/v1/midtrans/notification` is the Midtrans
+  webhook, which cannot carry a device key.
+- **One key per dispenser** (`DEVICE_KEYS=id:key,…`, keys of 24+ characters, no sharing). The
+  server learns *who* is calling from the key, so dispenser A can never read, cancel or claim
+  dispenser B's order (it gets `404`, and nothing is touched).
+- Keys are compared in constant time. 10 wrong keys from one address in a minute blocks that
+  address for the rest of the minute (`429`).
+- **The webhook is never trusted.** Its signature is checked (SHA512 of order id + status code +
+  gross amount + server key), and even a valid one only makes the service ask Midtrans for the
+  real state. A paid amount that differs from the order is refused.
+- **Polling works without the webhook** (the service asks Midtrans itself every few seconds), so
+  a lost webhook cannot leave a customer waiting.
+- HTTPS only: with `REQUIRE_HTTPS` (default on) requests that the proxy marks as plain http are
+  refused. The service listens on `127.0.0.1` and the proxy (Caddy) holds the certificate.
+- The service refuses to start if the Midtrans keys and `MIDTRANS_IS_PRODUCTION` disagree
+  (a `SB-` sandbox key in production, or the other way round).
+- Request bodies are capped at 64 KiB, logs never contain keys, headers or query strings, and the
+  order file is `0600`.
+
+## Run it here
+
+```bash
+cd projects/fullfill/backend
+cp .env.example .env      # then fill it in; .env is git-ignored
+go run .
+```
+
+```bash
+KEY=…                      # the key after "fullfill-01:" in DEVICE_KEYS
+curl -s -X POST -H "X-Device-Key: $KEY" localhost:8080/v1/orders
+```
+
+Sandbox "payment": open the QRIS simulator at <https://simulator.sandbox.midtrans.com/qris/index>
+and paste the `qr_string` (or open the order's QR image URL), then press pay.
+
+`go test -race -cover ./...` runs everything against a fake Midtrans server (`internal/midtranstest`);
+no network and no keys needed.
+
+## Settings
+
+See `.env.example`. Real environment variables win over the `.env` file.
+
+| Name | Meaning |
+|---|---|
+| `MIDTRANS_IS_PRODUCTION`, `MIDTRANS_SERVER_KEY` | environment and key (required) |
+| `MIDTRANS_SIGNATURE_SECRET_KEY` | optional second key allowed to sign notifications |
+| `DEVICE_KEYS` | `id:key,id:key` (required) |
+| `PRICE_IDR` | price of one fill, default `2000` |
+| `ORDER_TTL_MINUTES` | how long a QR can be paid, default `5` |
+| `ADDR`, `DATA_DIR`, `PUBLIC_URL`, `REQUIRE_HTTPS` | where it listens, where orders are kept |
+
+Orders are kept in `DATA_DIR/orders.json` (written after every change, finished orders older than
+30 days are dropped). That fits a few dispensers; move to a database if it grows.
+
+## Midtrans dashboard
+
+Settings → Configuration → **Payment Notification URL**:
+`https://app.farismunir.my.id/v1/midtrans/notification`
+
+## Deploy and release
+
+`./release.sh` tests, builds static Linux binaries (amd64 and arm64) and publishes them as the GitHub
+release `backend-v<VERSION>` (bump `VERSION` first; the commit must be pushed). `./release.sh --dry-run`
+builds without publishing.
+
+On the server (once): put the settings in `/etc/fullfill-backend.env` (`chmod 600`, without
+`REQUIRE_HTTPS=false`), install `deploy/fullfill-backend.service` and add `deploy/Caddyfile` to Caddy. Then, to
+install or update:
+
+```bash
+sudo ./update.sh          # newest release; or: sudo ./update.sh 0.1.0
+```
+
+(`update.sh` is inside every release archive; it downloads, checks the SHA-256, swaps the binary and
+restarts the service.)
