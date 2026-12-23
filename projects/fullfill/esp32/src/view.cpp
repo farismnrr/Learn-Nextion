@@ -90,20 +90,25 @@ void tile(Nextion &display, int side) {
 
 void View::header() {
   nextion_.num("pWifi.pic", nextion_.art(online() ? PIC_WIFI_ON : PIC_WIFI_OFF));
-  char now[24];
-  stamp(now, sizeof(now));
-  nextion_.text("txtPojokJamTgl", now);
-  minute_ = time(nullptr) / 60;
+  updateClock();
 }
 
 // The clock moves on once a minute.
 void View::clock() {
-  const uint32_t minute = time(nullptr) / 60;
-  if (minute == minute_) return;
+  if (time(nullptr) / 60 != minute_) updateClock();
+}
+
+void View::updateClock() {
+  minute_ = time(nullptr) / 60;
   char now[24];
   stamp(now, sizeof(now));
-  nextion_.text("txtPojokJamTgl", now);
-  minute_ = minute;
+  if (state_ == txsim::State::Payment) {
+    // Only touch the visible clock above the QR, never the source behind the background.
+    now[5] = 0;
+    nextion_.text("txtClock", now);
+  } else {
+    nextion_.text("txtPojokJamTgl", now);
+  }
 }
 
 // The three sentences of a status screen, as FullFIll_Teensy words them.
@@ -146,6 +151,7 @@ void View::drawReady() {
 
 void View::show(const txsim::Snapshot &s) {
   using txsim::State;
+  if (state_ == State::Payment) nextion_.bulk(false);
   state_ = s.state;
   shown_ = true;
   percent_ = -1;
@@ -160,6 +166,9 @@ void View::show(const txsim::Snapshot &s) {
     case State::Payment:
       nextion_.cmd("page 5");
       nextion_.cmd("vis pQR,0");  // Older HMIs can repaint the sample over the live QR.
+      // Theme is fixed during payment. A page reload would erase the raw QR fills.
+      nextion_.cmd("tmTheme.en=0");
+      nextion_.cmd("tmClock.en=0");
       nextion_.text("vLabel", s.label);
       payment(s);
       header();
@@ -203,13 +212,38 @@ void View::payment(const txsim::Snapshot &s) {
 // The QR modules as dark rectangles on the white tile. Each rectangle takes the run of dark modules
 // to its right and the rows below that are dark under the whole run: about a fifth of the commands
 // of one per module, which matters on a 115200 baud line.
-void View::drawQr(const qr::Code &code) {
+void View::drawQr(const qr::Code &code, bool repair) {
   const int n = code.size();
-  const int quiet = 3;
-  const int px = std::max(3, std::min(TILE_MAX / (n + 2 * quiet), 12));
-  const int side = std::max(TILE_MIN, (n + 2 * quiet) * px);
+  const int px = std::max(3, std::min(TILE_MAX / (n + 6), 12));
+  const int side = std::max(TILE_MIN, (n + 6) * px);
   const int ink = nextion_.light() ? INK_LIGHT : INK_DARK;
-  const int x0 = ART_X + (ART_W - n * px) / 2, y0 = ART_Y + (ART_H - n * px) / 2;
+  const int x0 = ART_X + (ART_W - n * px) / 2;
+  const int y0 = ART_Y + (ART_H - n * px) / 2;
+  // Raw fills are outside the Nextion component tree. Restore a row at a time,
+  // including white runs and margins, without ever blanking an active code.
+  if (repair) {
+    const int left = ART_X + (ART_W - side) / 2, top = ART_Y + (ART_H - side) / 2;
+    const int y = repairRow_++;
+    if (y == n) {
+      fill(nextion_, left, top, side, y0 - top, WHITE);
+      const int bottom = y0 + n * px;
+      fill(nextion_, left, bottom, side, top + side - bottom, WHITE);
+      repairRow_ = 0;
+      return;
+    }
+    int start = left;
+    bool dark = false;
+    for (int x = 0; x <= n; x++) {
+      if (code.dark(x, y) == dark) continue;
+      const int end = x0 + x * px;
+      fill(nextion_, start, y0 + y * px, end - start, px, dark ? ink : WHITE);
+      start = end;
+      dark = !dark;
+    }
+    fill(nextion_, start, y0 + y * px, left + side - start, px, WHITE);
+    return;
+  }
+  repairRow_ = 0;
   uint8_t done[(qr::MAX_SIZE * qr::MAX_SIZE + 7) / 8] = {};  // modules a rectangle already covers
   auto covered = [&](int x, int y) { return done[(y * n + x) >> 3] >> ((y * n + x) & 7) & 1; };
   nextion_.bulk(true);
@@ -230,7 +264,6 @@ void View::drawQr(const qr::Code &code) {
       if (++sent % 8 == 0) delay(1);  // lets the display keep up
     }
   }
-  nextion_.bulk(false);
 }
 
 void View::sync(const txsim::Snapshot &s, const txsim::Machine *machine) {
@@ -246,13 +279,16 @@ void View::sync(const txsim::Snapshot &s, const txsim::Machine *machine) {
     percent_ = s.percent;
     nextion_.num("ProgBar01.val", percent_);
   }
-  if (s.state == txsim::State::Payment && s.live && s.qrSerial != qrSerial_ && machine) {
-    qr::Code code;
-    if (machine->qr(code)) {  // a new order: its words and its code
-      qrSerial_ = s.qrSerial;
-      payment(s);
-      drawQr(code);
-      lastTick_ = millis();
+  if (s.state == txsim::State::Payment && s.live && s.qrSerial && machine) {
+    const bool repair = s.qrSerial == qrSerial_;
+    if (!repair || millis() - lastTick_ >= 100) {
+      qr::Code code;
+      if (machine->qr(code)) {
+        if (!repair) payment(s);
+        drawQr(code, repair);
+        qrSerial_ = s.qrSerial;
+        lastTick_ = millis();
+      }
     }
   }
   clock();

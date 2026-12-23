@@ -34,7 +34,7 @@ type Gateway interface {
 }
 
 const (
-	refreshEvery = 4 * time.Second  // a polling dispenser asks Midtrans at most this often
+	refreshEvery = 2 * time.Second  // a polling dispenser asks Midtrans at most this often
 	expiryGrace  = 30 * time.Second // after this past expiry, Midtrans can no longer accept money
 )
 

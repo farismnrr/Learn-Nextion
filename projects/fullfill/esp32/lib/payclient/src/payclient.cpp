@@ -8,7 +8,7 @@ namespace pay {
 
 namespace {
 
-constexpr uint32_t POLL_MS = 2000;
+constexpr uint32_t POLL_MS = 1000;
 constexpr uint32_t RETRY_MS = 1500;
 constexpr int CREATE_TRIES = 4;
 constexpr uint32_t GRACE_MS = 10000;  // past the QR's time the server may still report a payment made in its last second

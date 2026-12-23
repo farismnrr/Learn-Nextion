@@ -84,7 +84,7 @@ Set `BACKEND_URL` (`https://...`, the Go backend in `../backend`) and `DEVICE_KE
 server's `DEVICE_KEYS`) in `include/secrets.h` (see `secrets.example.h`). Then **Mulai** makes a real Midtrans QRIS order:
 
 - the QR on the Nextion and the console is the `qr_string` of that order; the screen waits until the server says `paid`
-  (polled every 2 s), and a QR that runs out ends in the expired screen;
+  (polled every second, with a Midtrans status check after 2 s if still pending), and a QR that runs out ends in the expired screen;
 - right before the water runs the payment is **claimed** on the server, once: a refused or unanswered claim is a device error
   and nothing is poured;
 - cancelling an unpaid order cancels it on the server; cancelling a **paid** one cannot, it is logged as needing a refund;
@@ -96,7 +96,9 @@ a phone's camera gives a link for the simulator. No wallet can pay such a code: 
 With either left empty the transaction stays the simulation that "pays" by itself after 6 s.
 
 The Nextion has no QR component, so the firmware draws the modules as `fill` rectangles over the white tile of the payment
-page. It switches the line to 115200 baud with `bauds=` (not saved by the display) while it draws, then back to 9600.
+page. It uses `baud=115200` during live QR display and returns to 9600 when leaving the page.
+The ESP32 updates the clock directly and refreshes one QR row at a time while the order is pending.
+There is no separate display timeout.
 
 
 ### If the power goes in the middle of a payment

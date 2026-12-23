@@ -22,6 +22,7 @@ void Nextion::drain() {
 }
 
 bool Nextion::detect() {
+  bulk_ = false;
   static const uint32_t rates[] = {9600, 115200, 512000, 921600, 57600, 38400, 19200, 230400, 256000};
   model_ = "";
   for (uint32_t rate : rates) {
@@ -78,7 +79,7 @@ void Nextion::readTheme() {
 void Nextion::bulk(bool on) {
   if (uploading_ || on == bulk_ || !connected()) return;
   bulk_ = on;
-  cmd(on ? "bauds=115200" : "bauds=9600");
+  cmd(on ? "baud=115200" : "baud=9600");
   setBaud(on ? 115200 : 9600);
   delay(30);  // the display takes the new rate after the command
   drain();

@@ -97,10 +97,11 @@ func TestPollingSeesPaymentWithoutWebhook(t *testing.T) {
 	r := newRig(t)
 	o := r.create(t)
 	r.fake.SetState(o.ID, "settlement")
+	r.clock.add(1999 * time.Millisecond)
 	if got, _ := r.svc.Get(ctx, o.ID); got.Status != orders.Pending {
-		t.Fatal("Midtrans must not be asked again within a few seconds")
+		t.Fatal("Midtrans must not be asked again before two seconds")
 	}
-	r.clock.add(5 * time.Second)
+	r.clock.add(time.Millisecond)
 	got, err := r.svc.Get(ctx, o.ID)
 	if err != nil || got.Status != orders.Paid || got.PaidAt.IsZero() {
 		t.Fatalf("got %+v %v", got, err)

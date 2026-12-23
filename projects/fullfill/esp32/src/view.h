@@ -20,14 +20,16 @@ private:
   void show(const txsim::Snapshot &now);
   void header();
   void clock();
+  void updateClock();
   void messages(int picture, const char *first, const char *second, const char *third);
   void payment(const txsim::Snapshot &now);
-  void drawQr(const qr::Code &code);
+  void drawQr(const qr::Code &code, bool repair);
 
   Nextion &nextion_;
   bool shown_ = false;
   txsim::State state_ = txsim::State::Home;
   int percent_ = -1;
+  int repairRow_ = 0;
   uint16_t qrSerial_ = 0;  // the QR on the payment screen; 0 none
   uint32_t lastTick_ = 0, minute_ = 0;
   // What the ready screen already shows: sending the same text again costs UART time at 9600 baud.

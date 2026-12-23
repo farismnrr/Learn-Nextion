@@ -276,20 +276,20 @@ void test_an_answer_without_what_we_need_counts_as_no_answer() {
 
 // ── following the order ──────────────────────────────────────────────────────
 
-void test_the_order_is_asked_after_every_two_seconds_until_paid() {
+void test_the_order_is_asked_every_second_until_paid() {
   FakeHttp h;
   Client c(h, clockNow, logTo, nextKey);
   waiting(c, h);
   h.fallback = {200, state("pending", 240)};
-  run(c, 1500);
+  run(c, 800);
   TEST_ASSERT_EQUAL(0, h.count("GET /v1/orders/ff-1"));
-  run(c, 1000);
+  run(c, 100);
   TEST_ASSERT_EQUAL(1, h.count("GET /v1/orders/ff-1"));
-  run(c, 4000);
+  run(c, 2000);
   TEST_ASSERT_EQUAL(3, h.count("GET /v1/orders/ff-1"));
   TEST_ASSERT_EQUAL(Phase::Waiting, c.phase());
   h.fallback = {200, state("paid", 200)};
-  run(c, 2100);
+  run(c, 1000);
   TEST_ASSERT_EQUAL(Phase::Paid, c.phase());
   TEST_ASSERT_TRUE(logged("Pembayaran diterima"));
   const int asked = h.count("GET /v1/orders/ff-1");
@@ -1020,7 +1020,7 @@ int main() {
   RUN_TEST(test_a_refused_key_says_so);
   RUN_TEST(test_a_qr_that_cannot_be_drawn_is_cancelled_and_reported);
   RUN_TEST(test_an_answer_without_what_we_need_counts_as_no_answer);
-  RUN_TEST(test_the_order_is_asked_after_every_two_seconds_until_paid);
+  RUN_TEST(test_the_order_is_asked_every_second_until_paid);
   RUN_TEST(test_the_countdown_follows_the_servers_clock);
   RUN_TEST(test_an_expired_or_cancelled_order_ends_the_wait);
   RUN_TEST(test_a_failed_or_refunded_order_is_a_failure);
