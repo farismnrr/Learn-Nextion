@@ -190,21 +190,16 @@ h1{font-size:30px}
 .pair{grid-template-columns:1fr}
 #lines li{grid-template-columns:18px 70px minmax(0,1fr)}#lines em{display:none}
 }
-.qrbox{grid-area:qr;display:flex;align-items:center;gap:22px;padding:20px 22px}
-.qrslot{width:220px;height:220px;flex:none;display:grid;place-items:center}
-.qrcode{width:220px;height:220px;border-radius:12px;background:#fff}
+.qrbox{grid-area:qr;display:flex;align-items:center;gap:22px;padding:18px 20px}
+.qrslot,.qrwrap{width:220px;height:220px;flex:none;display:grid;place-items:center}
+.qrcode{display:block;width:220px;height:220px;border-radius:12px;background:#fff}
 .qrstate{width:220px;height:220px;border-radius:14px;border:1px dashed var(--border);background:var(--inset);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:16px;text-align:center;color:var(--muted);font-size:13px;font-weight:550}
 .qrfail{border-style:solid;border-color:color-mix(in srgb,var(--coral) 45%,var(--border));background:color-mix(in srgb,var(--coral) 10%,var(--inset));color:var(--coral)}
 .qrfail svg.i{width:34px;height:34px}
 .spin{width:28px;height:28px;border:3px solid var(--border);border-top-color:var(--primary);border-radius:50%;animation:spin .8s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
-.qrinfo{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px}
-.qrhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.qrinfo{display:flex;flex-direction:column;align-items:flex-start;gap:10px}
 .qrtag{padding:2px 10px;border-radius:999px;font-size:12px;font-weight:650;border:1px solid var(--border);color:var(--muted)}
 .qrbox[data-state=ready] .qrtag{border-color:var(--green);color:var(--green)}
 .qrbox[data-state=loading] .qrtag{border-color:var(--primary);color:var(--primary)}
 .qrbox[data-state=error] .qrtag{border-color:var(--coral);color:var(--coral)}
-.qractions{display:flex;gap:8px;margin-top:4px}
-.qrurl{display:flex;flex-direction:column;gap:6px;margin:4px 0 0}
-.qrurl label{color:var(--muted);font-size:13px}
-.qrurl input{width:100%;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--inset);color:inherit;font:13px/1.4 ui-monospace,monospace}

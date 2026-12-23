@@ -70,15 +70,14 @@ document.documentElement.dataset.theme=theme||(matchMedia('(prefers-color-scheme
 
 <section class="panel qrbox" id="qrBox" hidden aria-label="QR pembayaran">
 <div class="qrslot">
-<svg class="qrcode" id="qrCode" role="img" aria-label="QR pembayaran" shape-rendering="crispEdges" hidden></svg>
+<div class="qrwrap" id="qrWrap" hidden><svg class="qrcode" id="qrCode" width="220" height="220" role="img" aria-label="QR pembayaran" shape-rendering="crispEdges"></svg></div>
 <div class="qrstate qrload" id="qrLoad" hidden><i class="spin" aria-hidden="true"></i><span>Memuat QR…</span></div>
-<div class="qrstate qrfail" id="qrFail" hidden><svg class="i" aria-hidden="true"><use href="#alert"/></svg><span>QR tidak tersedia</span></div>
+<div class="qrstate qrfail" id="qrFail" hidden><svg class="i" aria-hidden="true"><use href="#alert"/></svg><span>QR gagal dimuat</span></div>
 </div>
 <div class="qrinfo">
-<div class="qrhead"><span class="qrtag" id="qrTag"></span><h2 id="qrHead">QR pembayaran</h2></div>
-<p class="sub" id="qrNote"></p>
-<p class="qrurl" id="qrUrlBox" hidden><label for="qrUrl">Alamat gambar QR (untuk simulator sandbox Midtrans)</label><input id="qrUrl" readonly spellcheck="false"></p>
-<div class="qractions"><button class="ghost" id="qrRetry" hidden>Coba lagi</button></div>
+<span class="qrtag" id="qrTag"></span>
+<h2 id="qrHead">QR pembayaran</h2>
+<button class="ghost" id="qrRetry" hidden>Coba lagi</button>
 </div></section>
 
 <section class="logsec" aria-label="Log perangkat">

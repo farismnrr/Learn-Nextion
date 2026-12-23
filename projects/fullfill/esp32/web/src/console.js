@@ -262,31 +262,18 @@ function transaction(t){
     const ready=t.sim===false&&live.id===t.qrid&&live.rows.length>0;
     const state=ready?'ready':t.sim===false&&!qrErr?'loading':'error';
     $('qrBox').dataset.state=state;
-    $('qrCode').hidden=!ready;
+    $('qrWrap').hidden=!ready;
     $('qrLoad').hidden=state!=='loading';
     $('qrFail').hidden=state!=='error';
     $('qrRetry').hidden=!(t.sim===false&&qrErr);
-    if(ready){
-      if($('qrCode').dataset.id!==String(live.id)){
-        const [side,body]=qrSvg(live.rows);
-        $('qrCode').setAttribute('viewBox',`0 0 ${side} ${side}`);
-        $('qrCode').innerHTML=body;
-        $('qrCode').dataset.id=String(live.id);
-      }
-      $('qrTag').textContent='Siap dipindai';
-      $('qrHead').textContent='QR pembayaran';
-      $('qrNote').textContent='Sama persis dengan QR di layar Nextion — pindai langsung dari sini atau layar.';
-    }else if(state==='loading'){
-      $('qrTag').textContent='Memuat';
-      $('qrHead').textContent='Menyiapkan QR pembayaran…';
-      $('qrNote').textContent='Menunggu kode QR dari server pembayaran.';
-    }else{
-      $('qrTag').textContent='Gagal';
-      $('qrHead').textContent='QR tidak tersedia';
-      $('qrNote').textContent=qrErr?'Gagal mengambil kode QR dari perangkat. Periksa koneksi lalu coba lagi.':'Server pembayaran tidak aktif (mode simulasi). Tidak ada QR pembayaran.';
+    if(ready&&$('qrCode').dataset.id!==String(live.id)){
+      const [side,body]=qrSvg(live.rows);
+      $('qrCode').setAttribute('viewBox',`0 0 ${side} ${side}`);
+      $('qrCode').innerHTML=body;
+      $('qrCode').dataset.id=String(live.id);
     }
-    const address=ready?live.url:'';
-    $('qrUrl').value=address;$('qrUrlBox').hidden=!address;
+    $('qrTag').textContent=ready?'Siap':state==='loading'?'Memuat':'Error';
+    $('qrHead').textContent=ready?'QR pembayaran':state==='loading'?'Memuat QR…':qrErr?'QR gagal dimuat':'QR tidak tersedia';
   }
   $('gross').textContent=t.gross+' g';
   $('waterMl').textContent=t.water+' ml';
@@ -331,7 +318,6 @@ async function press(path){
   }catch(e){}
   poll();
 }
-$('qrUrl').onclick=e=>e.target.select();   // one click, then copy
 $('qrRetry').onclick=()=>{qrErr=false;transaction(last)};
 all('[data-cmd]').forEach(b=>b.onclick=()=>press('/tx?cmd='+b.dataset.cmd));
 all('[data-channel]').forEach(b=>b.onclick=()=>press('/tx?channel='+b.dataset.channel));
