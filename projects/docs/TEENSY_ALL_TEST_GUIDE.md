@@ -1,5 +1,13 @@
 # TEENSY_ALL_TEST — Quick Guide (WSL + CLI)
 
+## Branch yang Di-flash
+
+| Repo | Branch | Keterangan |
+| :--- | :--- | :--- |
+| `FullFIll_Teensy` | `prod_02_02_049` | Firmware produksi Teensy 4.1 (terbaru) |
+| `FullFill_ESP32S3` | `prod_02_01_035` | Firmware produksi ESP32-S3 Gateway (terbaru) |
+| `TEENSY_ALL_TEST` | `feat/cli-logging-no-nextion` | Firmware test & kalibrasi CLI (tanpa Nextion) |
+
 ## 1. Attach USB Teensy ke WSL (PowerShell Admin)
 
 1. Cek BUSID Teensy (cari VID `16c0:0483` Serial atau `16c0:0478` Bootloader):
