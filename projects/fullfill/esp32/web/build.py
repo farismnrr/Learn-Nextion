@@ -144,7 +144,6 @@ def mini():
             f.stem.split("-", 1)[1]: "data:image/webp;base64," + base64.b64encode(f.read_bytes()).decode()
             for f in sorted((WEB / "art" / "mini").glob(f"{theme}-*.webp"))
         }
-    out["qr"] = json.loads((WEB / "art" / "qr.json").read_text())["rows"]
     return json.dumps(out, separators=(",", ":"))
 
 

@@ -71,7 +71,7 @@ class BuildPage(unittest.TestCase):
         page = self.served()
         for name in ("bg", "orb", "ready", "paused", "quota", "weighing", "complete", "alert", "pending"):
             self.assertIn(f'"{name}":"data:image/webp;base64,', page)
-        self.assertIn('"qr":["', page)
+        self.assertNotIn('"qr":', page)
 
 
 if __name__ == "__main__":

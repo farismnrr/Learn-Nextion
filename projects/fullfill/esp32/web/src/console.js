@@ -110,6 +110,7 @@ function channel(layer,name){
 /* ── the small screen: the display's, drawn from what the display is shown ─────── */
 const MINI=JSON.parse($('mini').textContent);
 let live={id:0,url:'',rows:[]};   // the real payment code, once the board has made it
+let qrErr=false, lastQrId=0;
 const INK={
   dark:{text:'#F5F7FA',muted:'#A7B0B7',green:'#40D99A',amber:'#E6BA6B',coral:'#E46D70',card:'#1B1F24',tile:'#20343D',yes:'#60D5EF',onYes:'#08090B'},
   light:{text:'#152A3B',muted:'#526575',green:'#168457',amber:'#B7791F',coral:'#D04449',card:'#DFE8EE',tile:'#D2E7F1',yes:'#087EA4',onYes:'#FFFFFF'}};
@@ -130,6 +131,19 @@ function qr(rows){
   let s=`<rect x="${x0}" y="${y0}" width="${side}" height="${side}" rx="14" fill="#fff"/>`;
   rows.forEach((row,y)=>{for(const m of row.matchAll(/1+/g))s+=`<rect x="${ox+m.index*px}" y="${oy+y*px}" width="${m[0].length*px}" height="${px}" fill="#0A1620"/>`});
   return s;
+}
+function qrSvg(rows){
+  const n=rows.length, q=4, side=n+2*q;
+  let s=`<rect width="${side}" height="${side}" fill="#fff"/>`;
+  rows.forEach((row,y)=>{for(const m of row.matchAll(/1+/g))s+=`<rect x="${q+m.index}" y="${q+y}" width="${m[0].length}" height="1" fill="#000"/>`});
+  return [side,s];
+}
+function miniQr(t,c){
+  if(t.sim===false&&live.id===t.qrid&&live.rows.length)return qr(live.rows);
+  const err=qrErr||t.sim!==false;
+  const stroke=err?'#E46D70':c.muted, label=err?'QR tidak tersedia':'Menyiapkan QR…';
+  return `<rect x="498" y="116" width="240" height="240" rx="14" fill="${c.tile}" stroke="${stroke}" stroke-width="2" stroke-dasharray="${err?'0':'6 6'}"/>`
+    +say(618,244,20,stroke,label,600,'middle');
 }
 function orb(percent,theme){
   const top=348-224*percent/100, water=theme==='dark'?['#68D2EA','#2F9DBE']:['#3BAFD1','#0E7FA3'];
@@ -160,7 +174,7 @@ function miniScreen(t,theme,now){
     s+=`<rect x="48" y="285" width="${392*t.percent/100}" height="8" rx="4" fill="${t.percent<=50?c.coral:t.percent<=75?c.amber:c.green}"/>`;
     return s+say(48,379,23,c.text,t.body)+say(48,408,23,c.muted,t.body2);
   }
-  s+=t.art==='qr'?qr(t.sim===false?(live.id===t.qrid?live.rows:[]):MINI.qr):`<image href="${m[t.art]}" x="476" y="84" width="284" height="304"/>`;
+  s+=t.art==='qr'?miniQr(t,c):`<image href="${m[t.art]}" x="476" y="84" width="284" height="304"/>`;
   const done=t.key==='remove';
   s+=say(48,131,27,done?c.green:c.muted,t.label);
   const head=t.key==='weigh_final'?[t.head.split(' ')[0],t.head.split(' ').slice(1).join(' ')]:wrapped(t.head);
@@ -175,7 +189,7 @@ function miniScreen(t,theme,now){
 }
 function screen(layer,t){
   const theme=document.documentElement.dataset.theme, now=new Date();
-  const sig=[t.key,t.percent,t.body,t.body2,t.value,theme,t.qrid,live.id,now.getHours()*60+now.getMinutes()].join('|');
+  const sig=[t.key,t.percent,t.body,t.body2,t.value,theme,t.qrid,live.id,qrErr,t.sim,now.getHours()*60+now.getMinutes()].join('|');
   if(layer.sig===sig)return;
   layer.sig=sig;
   layer.querySelector('.mini').innerHTML=miniScreen(t,theme,now);   // our own pieces, texts escaped
@@ -228,6 +242,7 @@ function showScene(t){
 
 function transaction(t){
   last=t;
+  if(t.state!==1||t.qrid!==lastQrId){qrErr=false;lastQrId=t.qrid}
   showScene(t);
   liveCode(t);
   all('#steps li').forEach((li,i)=>{
@@ -240,9 +255,39 @@ function transaction(t){
   all('[data-channel]').forEach(b=>{b.setAttribute('aria-pressed',b.dataset.channel===t.channel);b.disabled=!idle});
   $('ir').textContent=t.ir?'Terdeteksi':'Kosong';
   $('payment').textContent=t.payment;
-  // while a real payment waits: the picture's address, which Midtrans' sandbox simulator asks for
-  const address=t.sim===false&&t.state===1&&live.id===t.qrid?live.url:'';
-  $('qrUrl').value=address;$('qrUrlBox').hidden=!address;
+  // while a real payment waits: 3-state QR card (loading / ready / error), no fallback dummy QR
+  const onPay=t.state===1;
+  $('qrBox').hidden=!onPay;
+  if(onPay){
+    const ready=t.sim===false&&live.id===t.qrid&&live.rows.length>0;
+    const state=ready?'ready':t.sim===false&&!qrErr?'loading':'error';
+    $('qrBox').dataset.state=state;
+    $('qrCode').hidden=!ready;
+    $('qrLoad').hidden=state!=='loading';
+    $('qrFail').hidden=state!=='error';
+    $('qrRetry').hidden=!(t.sim===false&&qrErr);
+    if(ready){
+      if($('qrCode').dataset.id!==String(live.id)){
+        const [side,body]=qrSvg(live.rows);
+        $('qrCode').setAttribute('viewBox',`0 0 ${side} ${side}`);
+        $('qrCode').innerHTML=body;
+        $('qrCode').dataset.id=String(live.id);
+      }
+      $('qrTag').textContent='Siap dipindai';
+      $('qrHead').textContent='QR pembayaran';
+      $('qrNote').textContent='Sama persis dengan QR di layar Nextion — pindai langsung dari sini atau layar.';
+    }else if(state==='loading'){
+      $('qrTag').textContent='Memuat';
+      $('qrHead').textContent='Menyiapkan QR pembayaran…';
+      $('qrNote').textContent='Menunggu kode QR dari server pembayaran.';
+    }else{
+      $('qrTag').textContent='Gagal';
+      $('qrHead').textContent='QR tidak tersedia';
+      $('qrNote').textContent=qrErr?'Gagal mengambil kode QR dari perangkat. Periksa koneksi lalu coba lagi.':'Server pembayaran tidak aktif (mode simulasi). Tidak ada QR pembayaran.';
+    }
+    const address=ready?live.url:'';
+    $('qrUrl').value=address;$('qrUrlBox').hidden=!address;
+  }
   $('gross').textContent=t.gross+' g';
   $('waterMl').textContent=t.water+' ml';
   $('valve').textContent=t.valve;
@@ -263,13 +308,15 @@ function transaction(t){
 // A payment made by the real server: its code comes apart from the state, once per order.
 let asking=0;   // the order whose code is on its way
 async function liveCode(t){
-  if(t.sim!==false||!t.qrid||live.id===t.qrid||asking===t.qrid)return;
+  if(t.sim!==false||!t.qrid||live.id===t.qrid||asking===t.qrid||qrErr)return;
   asking=t.qrid;
   try{
-    live=await get('/qr');
-    transaction(last);
-  }catch(e){}
+    const next=await get('/qr');
+    if(!next.rows||!next.rows.length)throw 0;
+    live=next;qrErr=false;
+  }catch(e){qrErr=true}
   asking=0;
+  transaction(last);
 }
 
 async function tx(){
@@ -285,6 +332,7 @@ async function press(path){
   poll();
 }
 $('qrUrl').onclick=e=>e.target.select();   // one click, then copy
+$('qrRetry').onclick=()=>{qrErr=false;transaction(last)};
 all('[data-cmd]').forEach(b=>b.onclick=()=>press('/tx?cmd='+b.dataset.cmd));
 all('[data-channel]').forEach(b=>b.onclick=()=>press('/tx?channel='+b.dataset.channel));
 

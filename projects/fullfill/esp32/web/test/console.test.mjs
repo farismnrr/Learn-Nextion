@@ -366,8 +366,14 @@ test('a real payment draws the code the board made, once per order', async () =>
   const rows = ['1110111', '1010101', '1110111', '0001000', '1110111', '1010101', '1110111'];
   const pay = (qrid, extra = {}) => state(1, { sim: false, qrid, art: 'qr', label: 'Pembayaran QRIS', head: 'Pindai QR untuk membayar', body: 'Rp 2.000', ...extra });
   await show(page, pay(0, { head: 'Menyiapkan pembayaran' }));
-  assert.equal(await rects(), 0);                                     // no code yet: a blank tile, not the sample
-  assert.equal(await page.locator('#scene .mini rect[fill="#fff"]').count(), 1);
+  assert.equal(await rects(), 0);                                     // no code yet: loading state, not a static fallback
+  assert.match(await page.$eval('#scene .mini', e => e.textContent), /Menyiapkan QR…/);
+  assert.equal(await page.isHidden('#qrBox'), false);
+  assert.equal(await page.getAttribute('#qrBox', 'data-state'), 'loading');
+  assert.equal(await page.isHidden('#qrLoad'), false);
+  assert.equal(await page.isHidden('#qrCode'), true);
+  assert.equal(await page.isHidden('#qrFail'), true);
+  assert.equal(await page.isHidden('#qrRetry'), true);
   assert.equal(asked, 0);
   board.qr = { id: 4, url: 'https://sandbox.example/qr/ff-4.png', rows };
   assert.equal(await page.isHidden('#qrUrlBox'), true);
@@ -376,6 +382,10 @@ test('a real payment draws the code the board made, once per order', async () =>
   const modules = await page.$$eval('#scene .mini rect[fill="#0A1620"]', e => e.map(r => [r.getAttribute('x'), r.getAttribute('y'), r.getAttribute('width'), r.getAttribute('height')]));
   assert.equal(modules.length, 17);                                   // the runs of dark modules, row by row
   assert.deepEqual(modules[0].slice(2), ['36', '12']);                // modules 12 px wide: a small code is drawn big
+  await page.waitForSelector('#qrBox[data-state="ready"]');
+  assert.equal(await page.isHidden('#qrCode'), false);
+  assert.equal(await page.getAttribute('#qrCode', 'viewBox'), '0 0 15 15');
+  assert.equal(await page.locator('#qrCode rect[fill="#000"]').count(), 17);
   await page.waitForSelector('#qrUrlBox:not([hidden])');             // the address for the sandbox simulator
   assert.equal(await page.inputValue('#qrUrl'), 'https://sandbox.example/qr/ff-4.png');
   await page.click('#qrUrl');
@@ -388,14 +398,27 @@ test('a real payment draws the code the board made, once per order', async () =>
   await show(page, pay(5));
   await page.waitForFunction(() => document.querySelectorAll('#scene .mini rect[fill="#0A1620"]').length === 10);
   assert.equal(asked, 2);
+  assert.equal(await page.getAttribute('#qrBox', 'data-state'), 'ready');
+  assert.equal(await page.getAttribute('#qrCode', 'viewBox'), '0 0 13 13');
+  assert.equal(await page.locator('#qrCode rect[fill="#000"]').count(), 10);
   assert.equal(await page.isHidden('#qrUrlBox'), true);               // an order without an address shows no box
   await show(page, pay(0, { head: 'Menyiapkan pembayaran' }));         // the next customer: the old code is gone at once
+  assert.equal(await page.getAttribute('#qrBox', 'data-state'), 'loading');
+  assert.equal(await page.isHidden('#qrCode'), true);
   assert.equal(await rects(), 0);
-  board.qrCode = 500;                                                   // a board that cannot answer leaves a blank tile
+  board.qrCode = 500;                                                   // a board that cannot answer shows an explicit error
   await show(page, pay(6));
-  while (asked < 3) await new Promise(done => setTimeout(done, 20));   // it asked, and was refused
-  await settled(page);
+  await page.waitForSelector('#qrBox[data-state="error"]');
+  assert.equal(await page.isHidden('#qrFail'), false);
+  assert.equal(await page.isHidden('#qrRetry'), false);
+  assert.match(await page.$eval('#scene .mini', e => e.textContent), /QR tidak tersedia/);
   assert.equal(await rects(), 0);
+  board.qrCode = 200;
+  board.qr = { id: 6, url: '', rows };
+  await page.click('#qrRetry');
+  await page.waitForSelector('#qrBox[data-state="ready"]');
+  assert.equal(await page.locator('#qrCode rect[fill="#000"]').count(), 17);
+  assert.equal(await page.isHidden('#qrRetry'), true);
 });
 
 test('the small screen draws what the Nextion shows', async () => {
@@ -406,8 +429,10 @@ test('the small screen draws what the Nextion shows', async () => {
   assert.match(await mini(), /\d\d:\d\d/);                       // the clock
   await show(page, state(1, { art: 'qr', label: 'Pembayaran QRIS', head: 'Pindai QR untuk membayar', body: 'Rp 2.000', body2: 'Normal, 500 ml' }));
   assert.match(await mini(), /Pembayaran QRIS.*Pindai QR untuk.*membayar.*Rp 2\.000.*Normal, 500 ml/);   // the heading in two lines
-  assert.ok(await page.locator('#scene .mini rect[fill="#fff"]').count() === 1);
-  assert.ok(await page.locator('#scene .mini rect[fill="#0A1620"]').count() > 60);      // the code
+  assert.equal(await page.locator('#scene .mini rect[fill="#0A1620"]').count(), 0);        // no static fallback QR
+  assert.match(await mini(), /QR tidak tersedia/);
+  assert.equal(await page.getAttribute('#qrBox', 'data-state'), 'error');
+  assert.equal(await page.isHidden('#qrRetry'), true);
   await show(page, state(8, { key: 'remove', art: 'complete', label: 'Transaksi selesai', head: '', detail: 'Pemakaian air Anda', value: '500 ml', body: 'Silakan ambil tumbler Anda.' }));
   assert.match(await mini(), /Transaksi selesai.*500 ml.*Pemakaian air Anda.*Silakan ambil tumbler Anda\./);
   await show(page, state(7, { key: 'weigh_final', art: 'weighing', label: 'Pengisian selesai', head: 'Sedang menimbang', body: 'Jangan ambil tumbler Anda.', body2: 'Silakan tunggu.' }));
