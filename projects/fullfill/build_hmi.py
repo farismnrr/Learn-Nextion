@@ -16,7 +16,7 @@ big number + unit, heading and body texts.
 
 Theme: the sun/moon button on page_ready flips the global `light`, stores it in
 the display's EEPROM and sends "L" or "D" + LF. The HMI repaints itself, so the
-MCU does not need to know: picture N has its light twin at N + 45, and a timer
+MCU does not need to know: picture N has its light twin at N + 46, and a timer
 moves whatever dark ID the MCU sends to that twin. The button is only on the
 ready page, so the theme cannot change during a transaction.
 
@@ -58,9 +58,9 @@ PICTURES = {
     13: "art_wifi_down", 14: "art_weighing", 15: "art_complete", 16: "art_ready", 17: "px1",
     18: "wifi_off", 19: "wifi_on", 20: "art_quota", 21: "art_alert", 22: "art_pending",
     **{23 + i: f"fill_{i * 5:03d}" for i in range(21)},
-    44: "theme_toggle", 45: "qr",
+    44: "theme_toggle", 45: "px1",  # Reserve the old QR slot to keep light picture IDs stable.
 }
-PIC_WEIGHING, PIC_FILL_0, PIC_TOGGLE, PIC_QR = 14, 23, 44, 45
+PIC_WEIGHING, PIC_FILL_0, PIC_TOGGLE = 14, 23, 44
 LIGHT = len(PICTURES)  # 46: offset from a dark picture to its light twin (the ESP32 firmware has it too: Nextion::LIGHT_PICTURES)
 PICTURES.update({i + LIGHT: f"light_{PICTURES[i]}" for i in range(LIGHT)})
 
@@ -345,9 +345,8 @@ def build() -> Project:
     ]))})
 
     # ── 5: payment ───────────────────────────────────────────────────────
-    # The ESP32 writes the four texts after `page 5`; the QR is a placeholder (make_qr.py).
+    # The ESP32 draws the QR directly. Keep this area free of repainting components.
     page = new_page("page_pay", sources=["txtPojokJamTgl"])
-    themed_picture(page, "pQR", 476, 84, 284, 304, PIC_QR, vscope=0)
     text(page, "vLabel", 131, "label", MUTED)
     text(page, "vHead", 209, "head", TEXT, h=116)
     text(page, "vBody", 379, "body", TEXT)

@@ -119,6 +119,7 @@ void test_the_ready_screen_sends_only_what_changed() {
 void test_paying_shows_the_qr_page_with_the_price_and_the_choice() {
   goTo(txsim::State::Payment);
   TEST_CONTAINS("page 5", sent());
+  TEST_CONTAINS("vis pQR,0", sent());
   TEST_CONTAINS("vLabel.txt=\"Pembayaran QRIS\"", sent());
   TEST_CONTAINS("vHead.txt=\"Pindai QR untuk\\rmembayar\"", sent());   // wrapped at 17 characters
   TEST_CONTAINS("vBody.txt=\"Rp 2.000\"", sent());
@@ -339,6 +340,9 @@ void test_a_real_payment_shows_a_blank_tile_until_the_code_exists() {
   TEST_CONTAINS("page 5", sent());
   TEST_CONTAINS("Menyiapkan", sent());  // wrapped at the heading width
   TEST_CONTAINS("fill 4", sent());  // the blank tile
+  const auto hide = sent().find("vis pQR,0");
+  TEST_ASSERT_TRUE(sent().find("page 5") < hide);
+  TEST_ASSERT_TRUE(hide < sent().find("fill 4"));
   TEST_ASSERT_TRUE(sent().find("bauds=115200") == std::string::npos);
 }
 

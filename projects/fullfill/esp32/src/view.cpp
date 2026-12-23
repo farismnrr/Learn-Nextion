@@ -70,10 +70,9 @@ void change(Nextion &display, const char *object, const char *value, char (&show
   display.text(object, value);
 }
 
-// The art box of the payment page (build_hmi.py page_pay: pQR) and the colours of the QR in RGB565:
-// the code is dark ink on white in either theme, like the placeholder picture.
+// Payment QR bounds and RGB565 colours for both themes.
 constexpr int ART_X = 476, ART_Y = 84, ART_W = 284, ART_H = 304;
-constexpr int TILE_MIN = 240, TILE_MAX = 260;  // the white tile is at least this wide: it covers the placeholder picture's own
+constexpr int TILE_MIN = 240, TILE_MAX = 260;
 constexpr int WHITE = 65535, INK_DARK = 0x0841, INK_LIGHT = 0x1147;
 
 void fill(Nextion &display, int x, int y, int w, int h, int color) {
@@ -160,10 +159,11 @@ void View::show(const txsim::Snapshot &s) {
       break;
     case State::Payment:
       nextion_.cmd("page 5");
+      nextion_.cmd("vis pQR,0");  // Older HMIs can repaint the sample over the live QR.
       nextion_.text("vLabel", s.label);
       payment(s);
       header();
-      if (s.live) tile(nextion_, TILE_MIN);  // not the sample picture's code: the real one comes with the server's answer
+      if (s.live) tile(nextion_, TILE_MIN);
       qrSerial_ = 0;
       break;
     case State::Dispensing:
