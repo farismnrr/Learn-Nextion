@@ -78,3 +78,39 @@ scale_baru = scale_lama * (berat_terbaca / berat_seharusnya)
 Di `src/main.cpp`:
 - `#define USE_NEXTION 0` → Mode **CLI only** (tanpa layar Nextion)
 - `#define USE_NEXTION 1` → Mode **Nextion + CLI** (kode Nextion tetap utuh, tidak dihapus)
+
+---
+
+## 6. Ganti WiFi, URL API & Scale Factor (Produksi)
+
+### Ganti WiFi (`FullFill_ESP32S3`)
+- **File:** `projects/fullfill/FullFill_ESP32S3/src/main.cpp` (baris 43–57)
+- Ubah:
+  ```cpp
+  const char* ssid     = "NAMA_WIFI";
+  const char* password = "PASSWORD_WIFI";
+  ```
+- Flash ulang ESP32-S3:
+  ```bash
+  cd /home/farismnrr/Projects/Learn-Nextion/projects/fullfill/FullFill_ESP32S3
+  pio run -t upload --upload-port /dev/ttyACM1
+  ```
+
+### Ganti URL API (`FullFill_ESP32S3`)
+- **File:** `projects/fullfill/FullFill_ESP32S3/lib/Cloud/CloudClient.cpp` (baris 21–26)
+- Ubah `HOST_NAME` (dan `PATH_NAME_*` jika endpoint berubah):
+  ```cpp
+  String HOST_NAME = "https://110.35.82.92:443";
+  ```
+- Flash ulang ESP32-S3 dengan command di atas.
+
+### Ganti Scale Factor Hasil Kalibrasi
+Ambil nilai dari CLI `TEENSY_ALL_TEST` (`scale`), lalu masukkan ke:
+- **Firmware Produksi (`FullFIll_Teensy`):** `projects/fullfill/FullFIll_Teensy/src/main.cpp` (baris 121 HOT, 133 Normal, 145 Cold) pada `.scaleFactors = ...` *(bulatkan ke integer, misal `-3975.103` → `-3975`)*.
+- **Firmware Test (`TEENSY_ALL_TEST`):** `projects/fullfill/TEENSY_ALL_TEST/src/main.cpp` (baris 622–624) pada `makeDispenser(..., <scaleFactor>)`.
+- *(Opsional)* Ganti Dispenser ID di `projects/fullfill/FullFIll_Teensy/platformio.ini` baris 29 (`-DDISPENSER_ID=\"2\"`).
+- Flash ulang Teensy (`FullFIll_Teensy`):
+  ```bash
+  cd /home/farismnrr/Projects/Learn-Nextion/projects/fullfill/FullFIll_Teensy
+  pio run && ~/.platformio/packages/tool-teensy/teensy_loader_cli --mcu=TEENSY41 -s -v .pio/build/teensy41/firmware.hex
+  ```
