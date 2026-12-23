@@ -1,0 +1,4 @@
+[submodule "projects/fullfill/TEENSY_ALL_TEST"]
+	path = projects/fullfill/TEENSY_ALL_TEST
+	url = git@github.com:BIG-FullFill/TEENSY_ALL_TEST.git
+	branch = feat/cli-logging-no-nextion
