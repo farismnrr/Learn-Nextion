@@ -1,0 +1,3 @@
+gcovr==8.9
+coverage==7.18.0
+segno==1.6.6

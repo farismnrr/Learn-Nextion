@@ -1,0 +1,8 @@
+.pio/
+.venv/
+include/secrets.h
+backup/
+certs/
+src/tls_cert.h
+src/web_page.h
+web/coverage/

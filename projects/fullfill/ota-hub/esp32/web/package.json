@@ -1,0 +1,12 @@
+{
+  "name": "fullfill-console",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "monocart-coverage-reports": "3.3.2",
+    "playwright": "1.65.1"
+  }
+}
