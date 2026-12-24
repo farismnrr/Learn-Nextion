@@ -4,7 +4,9 @@
 	branch = feat/cli-logging-no-nextion
 [submodule "projects/fullfill/FullFill_ESP32S3"]
 	path = projects/fullfill/FullFill_ESP32S3
-	url = git@github.com:BIG-FullFill/FullFill_ESP32S3.git
+	url = https://github.com/farismnrr/FullFill_ESP32S3.git
+	branch = main
 [submodule "projects/fullfill/FullFIll_Teensy"]
 	path = projects/fullfill/FullFIll_Teensy
-	url = git@github.com:BIG-FullFill/FullFIll_Teensy.git
+	url = https://github.com/farismnrr/FullFIll_Teensy.git
+	branch = main
